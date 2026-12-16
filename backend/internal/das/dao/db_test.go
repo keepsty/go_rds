@@ -3,9 +3,14 @@ package dao
 import (
 	"context"
 	"fmt"
+	"log"
+	"net"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -119,7 +124,7 @@ var testCaseData [][]string = [][]string{
 	},
 }
 
-// 测试用例使用的数据库，建议和das放到一个DB实例
+// 测试用例使用的数据库默认值，实际以环境变量 GORDS_TEST_MYSQL_DSN 为准
 var (
 	testCaseUser     string = "das_rw"
 	testCasePassword string = "das@1234.Com"
@@ -128,14 +133,46 @@ var (
 	testCaseDatabase string = "das"
 )
 
-func init() {
+func TestMain(m *testing.M) {
+	dsn := os.Getenv("GORDS_TEST_MYSQL_DSN")
+	if dsn == "" {
+		fmt.Println("SKIP: 环境变量 GORDS_TEST_MYSQL_DSN 未设置，跳过 das/dao 数据库测试（需要真实 MySQL 环境）")
+		os.Exit(0)
+	}
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		log.Fatalf("解析 GORDS_TEST_MYSQL_DSN 失败: %v", err)
+	}
+	testCaseUser = cfg.User
+	testCasePassword = cfg.Passwd
+	testCaseDatabase = cfg.DBName
+	if cfg.Net != "tcp" {
+		log.Fatalf("GORDS_TEST_MYSQL_DSN 仅支持 tcp 网络，当前: %s", cfg.Net)
+	}
+	host, portStr, err := net.SplitHostPort(cfg.Addr)
+	if err != nil {
+		log.Fatalf("解析 GORDS_TEST_MYSQL_DSN 地址失败: %v", err)
+	}
+	testCaseHost = host
+	testCasePort, err = strconv.Atoi(portStr)
+	if err != nil {
+		log.Fatalf("解析 GORDS_TEST_MYSQL_DSN 端口失败: %v", err)
+	}
+	params := cfg.Params
+	if params == nil {
+		params = map[string]string{}
+	}
+	if _, ok := params["sql_mode"]; !ok {
+		// 与原 init() 行为保持一致：默认关闭严格 sql_mode 以支持零值日期等用例
+		params["sql_mode"] = "\"\""
+	}
 	db := DB{
 		User:     testCaseUser,
 		Password: testCasePassword,
 		Host:     testCaseHost,
 		Port:     testCasePort,
 		Database: testCaseDatabase,
-		Params:   map[string]string{"sql_mode": "\"\""},
+		Params:   params,
 		Ctx:      context.Background(),
 	}
 	// 初始化测试用例的表
@@ -143,11 +180,11 @@ func init() {
 		fmt.Println("=== 初始化用例表: ", key)
 		// 删除表
 		if err := db.Execute(fmt.Sprintf("drop table IF EXISTS `%s`", key)); err != nil {
-			panic(err)
+			log.Fatalf("初始化用例表 %s 失败: %v", key, err)
 		}
 		// 新建表
 		if err := db.Execute(value); err != nil {
-			panic(err)
+			log.Fatalf("初始化用例表 %s 失败: %v", key, err)
 		}
 	}
 	// 初始化测试用例的数据
@@ -156,11 +193,12 @@ func init() {
 			if strings.HasPrefix(j, "insert") {
 				fmt.Println("=== 初始化用例数据: ", j)
 				if err := db.Execute(j); err != nil {
-					panic(err)
+					log.Fatalf("初始化用例数据失败: %v", err)
 				}
 			}
 		}
 	}
+	os.Exit(m.Run())
 }
 
 func TestDb(t *testing.T) {
