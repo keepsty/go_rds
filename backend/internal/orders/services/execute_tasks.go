@@ -179,7 +179,13 @@ func executeTask(task ordersModels.InsightOrderTasks) (string, error) {
 		TaskID:           task.TaskID.String(),
 	}
 	// 执行工单
-	executor := execute.NewExecuteSQLAPI(&config)
+	executor, err := execute.NewExecuteSQLAPI(&config)
+	if err != nil {
+		// 执行器创建失败（如 ClickHouse 暂不支持），记录错误信息到任务结果，避免 nil executor panic
+		returnData := base.ReturnData{Error: err.Error()}
+		data, _ := json.Marshal(returnData)
+		return string(data), err
+	}
 	returnData, err := executor.Run()
 	// 转换为json
 	data, _ := json.Marshal(returnData)

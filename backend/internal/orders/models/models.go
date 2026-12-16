@@ -104,6 +104,14 @@ func (InsightOrderLogs) TableName() string {
 	return "insight_order_logs"
 }
 
+// 任务进度枚举（InsightOrderTasks.Progress 对应的 ENUM）
+const (
+	TaskProgressPending   models.EnumType = "PENDING"
+	TaskProgressExecuting models.EnumType = "EXECUTING"
+	TaskProgressCompleted models.EnumType = "COMPLETED"
+	TaskProgressFailed    models.EnumType = "FAILED"
+)
+
 // 工单记录生成的执行任务
 type InsightOrderTasks struct {
 	*models.Model

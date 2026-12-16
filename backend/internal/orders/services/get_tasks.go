@@ -44,21 +44,48 @@ type PreviewTasksServices struct {
 	C *gin.Context
 }
 
-func (s *PreviewTasksServices) Run() (responseData any, err error) {
-	type record struct {
-		Total                        int `json:"total"`
-		Unexecuted                   int `json:"unexecuted"`
-		Processing                   int `json:"processing"`
-		Completed                    int `json:"completed"`
-		CompletedWithRollbackFailure int `json:"completed_with_rollback_failure"`
-		Failed                       int `json:"failed"`
-		Paused                       int `json:"paused"`
-	}
-	var records record
-	global.App.DB.Table("`insight_order_tasks`").
-		Select("COUNT(*) as total, SUM(if(progress='未执行',1,0)) as unexecuted, SUM(if(progress='执行中',1,0)) as processing, SUM(if(progress='已完成',1,0)) as completed, SUM(if(progress='已失败',1,0)) as failed,SUM(if(progress='已暂停',1,0)) as paused").
-		Where("order_id=?", s.OrderID).
-		Take(&records)
+// 任务进度统计结构
+// 注意：completed_with_rollback_failure / paused 在 InsightOrderTasks.Progress
+// 的 ENUM('PENDING','EXECUTING','COMPLETED','FAILED') 中不存在，恒为 0，
+// 保留字段是为了兼容前端已有的 JSON 结构
+type taskProgressStat struct {
+	Total                        int `json:"total"`
+	Unexecuted                   int `json:"unexecuted"`
+	Processing                   int `json:"processing"`
+	Completed                    int `json:"completed"`
+	CompletedWithRollbackFailure int `json:"completed_with_rollback_failure"`
+	Failed                       int `json:"failed"`
+	Paused                       int `json:"paused"`
+}
 
-	return records, nil
+// 按英文枚举值统计任务进度
+func countTaskProgress(tasks []ordersModels.InsightOrderTasks) taskProgressStat {
+	var stat taskProgressStat
+	stat.Total = len(tasks)
+	for _, task := range tasks {
+		switch task.Progress {
+		case ordersModels.TaskProgressPending:
+			stat.Unexecuted++
+		case ordersModels.TaskProgressExecuting:
+			stat.Processing++
+		case ordersModels.TaskProgressCompleted:
+			stat.Completed++
+		case ordersModels.TaskProgressFailed:
+			stat.Failed++
+		}
+	}
+	return stat
+}
+
+func (s *PreviewTasksServices) Run() (responseData any, err error) {
+	var tasks []ordersModels.InsightOrderTasks
+	tx := global.App.DB.Table("`insight_order_tasks`").
+		Select("progress").
+		Where("order_id=?", s.OrderID).
+		Find(&tasks)
+	if tx.Error != nil {
+		return taskProgressStat{}, tx.Error
+	}
+
+	return countTaskProgress(tasks), nil
 }

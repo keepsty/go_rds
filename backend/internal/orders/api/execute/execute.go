@@ -26,17 +26,16 @@ func (e *ExecuteSQLAPI) Run() (data base.ReturnData, err error) {
 	return
 }
 
-func NewExecuteSQLAPI(config *base.DBConfig) *ExecuteSQLAPI {
+func NewExecuteSQLAPI(config *base.DBConfig) (*ExecuteSQLAPI, error) {
 	switch config.DBType {
 	case "MySQL":
-		return &ExecuteSQLAPI{config, &MySQLExecutor{config}}
+		return &ExecuteSQLAPI{config, &MySQLExecutor{config}}, nil
 	case "TiDB":
-		return &ExecuteSQLAPI{config, &TiDBExecutor{config}}
+		return &ExecuteSQLAPI{config, &TiDBExecutor{config}}, nil
 	case "ClickHouse":
-		// todo
-		// return &ExecuteSQLAPI{config, &ExecuteClickHouseDML{config}}
+		return nil, errors.New("ClickHouse 工单执行器暂未启用：请勿创建 ClickHouse 类型的 DDL/DML 工单")
 	}
-	return nil
+	return nil, fmt.Errorf("不支持的数据库类型：%s", config.DBType)
 }
 
 // MySQL
