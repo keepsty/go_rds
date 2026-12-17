@@ -2,10 +2,13 @@ package clickhouse
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -267,6 +270,52 @@ func TestQueryTimeoutBoundsCall(t *testing.T) {
 	_, err = a.Query(context.Background(), cfg, database.QueryRequest{SQL: "SELECT 1"})
 	assert.Error(t, err)
 	assert.Less(t, time.Since(start), 5*time.Second, "cfg.Timeout fallback must also bound the call")
+}
+
+// TestConnectMergesExtraSettings connect 的 Settings 传递路径：
+// SessionParams 与 extra（如 mutations_sync=0）合并后的结果必须真正作为
+// Options.Settings 下发（经 openConn seam 捕获断言），同名键以 extra 为准。
+func TestConnectMergesExtraSettings(t *testing.T) {
+	var captured *clickhouse.Options
+	orig := openConn
+	openConn = func(opts *clickhouse.Options) (driver.Conn, error) {
+		captured = opts
+		return nil, errors.New("open stub") // 捕获后立即失败，无需真实 Conn
+	}
+	t.Cleanup(func() { openConn = orig })
+
+	a := &Adapter{}
+	ctx := context.Background()
+
+	// SessionParams + extra 合并
+	_, _ = a.connect(ctx, database.ConnectionConfig{
+		SessionParams: map[string]string{"max_execution_time": "30"},
+	}, clickhouse.Settings{"mutations_sync": "0"})
+	require.NotNil(t, captured, "openConn 未被调用，Settings 传递路径断裂")
+	assert.Equal(t, "30", captured.Settings["max_execution_time"])
+	assert.Equal(t, "0", captured.Settings["mutations_sync"])
+
+	// 同名键 extra 覆盖 SessionParams
+	captured = nil
+	_, _ = a.connect(ctx, database.ConnectionConfig{
+		SessionParams: map[string]string{"mutations_sync": "2"},
+	}, clickhouse.Settings{"mutations_sync": "0"})
+	require.NotNil(t, captured)
+	assert.Equal(t, "0", captured.Settings["mutations_sync"], "extra 必须覆盖 SessionParams")
+
+	// 仅 SessionParams（extra 为 nil）：行为不变
+	captured = nil
+	_, _ = a.connect(ctx, database.ConnectionConfig{
+		SessionParams: map[string]string{"max_execution_time": "30"},
+	}, nil)
+	require.NotNil(t, captured)
+	assert.Equal(t, "30", captured.Settings["max_execution_time"])
+
+	// 均未设置：Settings 为 nil
+	captured = nil
+	_, _ = a.connect(ctx, database.ConnectionConfig{}, nil)
+	require.NotNil(t, captured)
+	assert.Nil(t, captured.Settings)
 }
 
 // --- 测试辅助 ---

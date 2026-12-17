@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/keepsty/go_rds/internal/orders/api/base"
+	"github.com/keepsty/go_rds/internal/orders/api/clickhouse"
 	"github.com/keepsty/go_rds/internal/orders/api/mysql"
 	"github.com/keepsty/go_rds/internal/orders/api/tidb"
 )
@@ -33,7 +34,7 @@ func NewExecuteSQLAPI(config *base.DBConfig) (*ExecuteSQLAPI, error) {
 	case "TiDB":
 		return &ExecuteSQLAPI{config, &TiDBExecutor{config}}, nil
 	case "ClickHouse":
-		return nil, errors.New("ClickHouse 工单执行器暂未启用：请勿创建 ClickHouse 类型的 DDL/DML 工单")
+		return &ExecuteSQLAPI{config, &ClickHouseExecutor{config}}, nil
 	}
 	return nil, fmt.Errorf("不支持的数据库类型：%s", config.DBType)
 }
@@ -78,6 +79,31 @@ func (m *TiDBExecutor) Run() (data base.ReturnData, err error) {
 		return execute.Run()
 	case "EXPORT":
 		execute := tidb.ExecuteTiDBExportToFile{DBConfig: m.DBConfig}
+		return execute.Run()
+	default:
+		data.Error = fmt.Sprintf("不支持的SQL类型：%s", m.SQLType)
+		err = errors.New(data.Error)
+		return
+	}
+}
+
+// ClickHouseExecutor 结构体用于执行ClickHouse数据库操作：
+// DML/DDL 经 internal/database/clickhouse 适配层写执行（mutation 类提交后
+// 按 system.mutations 跟踪），EXPORT 走适配器只读 Query。
+type ClickHouseExecutor struct {
+	*base.DBConfig
+}
+
+func (m *ClickHouseExecutor) Run() (data base.ReturnData, err error) {
+	switch m.SQLType {
+	case "DML":
+		execute := clickhouse.ExecuteClickHouseDML{DBConfig: m.DBConfig}
+		return execute.Run()
+	case "DDL":
+		execute := clickhouse.ExecuteClickHouseDDL{DBConfig: m.DBConfig}
+		return execute.Run()
+	case "EXPORT":
+		execute := clickhouse.ExecuteClickHouseExportToFile{DBConfig: m.DBConfig}
 		return execute.Run()
 	default:
 		data.Error = fmt.Sprintf("不支持的SQL类型：%s", m.SQLType)

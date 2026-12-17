@@ -62,7 +62,7 @@ func (a *Adapter) Ping(ctx context.Context, cfg database.ConnectionConfig) error
 	ctx, cancel := withTimeout(ctx, cfg.Timeout)
 	defer cancel()
 
-	conn, err := a.connect(ctx, cfg)
+	conn, err := a.connect(ctx, cfg, nil)
 	if err != nil {
 		return fmt.Errorf("clickhouse ping: %w", err)
 	}
@@ -75,13 +75,25 @@ func (a *Adapter) Close() error {
 	return nil
 }
 
+// openConn 建连 seam（默认 clickhouse.Open），供单测断言 Options 组装。
+var openConn = clickhouse.Open
+
 // connect 独立建连（对齐 das/dao/clickhouse.go 的 connect：
 // LZ4 压缩、DialTimeout 3s、单连接），用后由调用方负责关闭。
 // Ping 使用调用方传入的 ctx；请求级超时由调用方通过 withTimeout 施加。
 // cfg.SessionParams 作为 Options.Settings 透传（连接级会话设置，
 // 对齐 dao.ClickhouseDB.Settings），nil 时行为不变。
-func (a *Adapter) connect(ctx context.Context, cfg database.ConnectionConfig) (driver.Conn, error) {
-	conn, err := clickhouse.Open(&clickhouse.Options{
+// extra 为调用方追加的语句级 Settings（如 mutation 的 mutations_sync=0），
+// 与 SessionParams 同名键以 extra 为准，合并结果作为 Options.Settings 下发。
+func (a *Adapter) connect(ctx context.Context, cfg database.ConnectionConfig, extra clickhouse.Settings) (driver.Conn, error) {
+	settings := buildSettings(cfg.SessionParams)
+	for k, v := range extra {
+		if settings == nil {
+			settings = make(clickhouse.Settings, len(extra))
+		}
+		settings[k] = v
+	}
+	conn, err := openConn(&clickhouse.Options{
 		Addr: []string{fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)},
 		Auth: clickhouse.Auth{
 			Database: cfg.Schema,
@@ -94,7 +106,7 @@ func (a *Adapter) connect(ctx context.Context, cfg database.ConnectionConfig) (d
 		DialTimeout:  dialTimeout,
 		MaxOpenConns: 1,
 		MaxIdleConns: 1,
-		Settings:     buildSettings(cfg.SessionParams),
+		Settings:     settings,
 	})
 	if err != nil {
 		return nil, err
@@ -136,7 +148,7 @@ func (a *Adapter) executeQuery(ctx context.Context, cfg database.ConnectionConfi
 	ctx, cancel := withTimeout(ctx, timeout)
 	defer cancel()
 
-	conn, err := a.connect(ctx, withSchemaOverride(cfg, req))
+	conn, err := a.connect(ctx, withSchemaOverride(cfg, req), nil)
 	if err != nil {
 		return database.QueryResult{}, fmt.Errorf("%s: %w", errPrefix, err)
 	}
@@ -265,4 +277,95 @@ func withSchemaOverride(cfg database.ConnectionConfig, req database.QueryRequest
 		cfg.Schema = req.Schema
 	}
 	return cfg
+}
+
+// Executor ClickHouse 写执行扩展契约，独立于 SQLAdapter 能力体系：
+// 执行能力不进 Capabilities()（das 只读边界不变），工单链路通过接口断言
+// 使用（internal/orders/api/clickhouse）。 das 等只读链路不受影响。
+type Executor interface {
+	// Execute 执行写语句（DML/DDL），返回 QueryResult。
+	Execute(ctx context.Context, cfg database.ConnectionConfig, req database.QueryRequest) (database.QueryResult, error)
+}
+
+// 编译期断言：Adapter 必须实现写执行扩展契约。
+var _ Executor = (*Adapter)(nil)
+
+// Execute 执行写语句（工单链路专用，经 Executor 接口断言调用）。
+//
+// 语义约定：
+//   - 普通 DML（INSERT 等）与元数据类 DDL：conn.Exec 同步执行，Exec 返回即完成；
+//   - mutation 类（ALTER TABLE ... DELETE/UPDATE/MATERIALIZE、DROP/DETACH PARTITION，
+//     见 IsMutationSQL）：以 mutations_sync=0 强制异步提交——Exec 返回即提交完成，
+//     **不等待后台执行**，随后尽力查询 system.mutations 中该表最新一条 mutation，
+//     将 mutation_id 填入 QueryResult.QueryID 作为 mutation 标识返回（查询失败或
+//     未解析到表名时 QueryID 为空，不影响执行结果——语句已提交成功，由工单链路
+//     按表兜底跟踪）；
+//   - AffectedRows 恒为 0：clickhouse-go 的 Exec 不返回影响行数，由调用方按需
+//     自行统计。
+//
+// 请求级超时与 Schema 覆盖语义同 Query（req.Timeout 优先，回退 cfg.Timeout；
+// req.Schema 非空覆盖 cfg.Schema）。
+func (a *Adapter) Execute(ctx context.Context, cfg database.ConnectionConfig, req database.QueryRequest) (database.QueryResult, error) {
+	start := time.Now()
+
+	// 请求级超时优先；未设置时回退连接配置超时
+	timeout := req.Timeout
+	if timeout <= 0 {
+		timeout = cfg.Timeout
+	}
+	ctx, cancel := withTimeout(ctx, timeout)
+	defer cancel()
+
+	execCfg := withSchemaOverride(cfg, req)
+
+	// mutation 类语句强制异步提交（mutations_sync=0）：
+	// 非 replicated 表的 mutation 默认同步执行会阻塞 Exec，统一改为提交后由
+	// system.mutations 跟踪，语义与 replicated 表一致。
+	var extra clickhouse.Settings
+	if IsMutationSQL(req.SQL) {
+		extra = clickhouse.Settings{"mutations_sync": "0"}
+	}
+
+	conn, err := a.connect(ctx, execCfg, extra)
+	if err != nil {
+		return database.QueryResult{}, fmt.Errorf("clickhouse execute: %w", err)
+	}
+	defer conn.Close()
+
+	if err := conn.Exec(ctx, req.SQL); err != nil {
+		return database.QueryResult{}, fmt.Errorf("clickhouse execute: %w", err)
+	}
+
+	result := database.QueryResult{
+		DurationMS: time.Since(start).Milliseconds(),
+	}
+	if IsMutationSQL(req.SQL) {
+		result.QueryID = a.latestMutationID(ctx, execCfg, req)
+	}
+	return result, nil
+}
+
+// latestMutationID 尽力查询刚提交 mutation 的 mutation_id（system.mutations 中
+// 目标表最新一条）。查询失败、超时或未解析到表名时返回空串——语句已提交成功，
+// 此查询失败不影响执行结果，由工单链路按表兜底跟踪。
+func (a *Adapter) latestMutationID(ctx context.Context, cfg database.ConnectionConfig, req database.QueryRequest) string {
+	db, table, ok := ExtractAlterTable(req.SQL)
+	if !ok || table == "" {
+		return ""
+	}
+	if db == "" {
+		db = cfg.Schema
+	}
+
+	qctx, cancel := withTimeout(ctx, 5*time.Second)
+	defer cancel()
+	res, err := a.Query(qctx, cfg, database.QueryRequest{
+		SQL:     BuildLatestMutationQuery(db, table),
+		Timeout: 5 * time.Second,
+		MaxRows: 1,
+	})
+	if err != nil || len(res.Rows) == 0 || len(res.Rows[0]) == 0 {
+		return ""
+	}
+	return cast.ToString(res.Rows[0][0])
 }
