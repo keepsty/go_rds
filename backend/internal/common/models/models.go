@@ -29,7 +29,11 @@ type InsightInstances struct {
 	// Doris/Redis 扩展由 docs/migrations/2026-12-17-dbtype-enum.sql 在发布
 	// 窗口执行（写入顺序要求：迁移脚本 → 新代码）。取值与统一适配层
 	// database.DatabaseType 常量保持一致。
-	DbType           EnumType       `gorm:"type:ENUM('MySQL', 'TiDB', 'ClickHouse');default:MySQL;comment:数据库类型" json:"db_type"`
+	DbType EnumType `gorm:"type:ENUM('MySQL', 'TiDB', 'ClickHouse');default:MySQL;comment:数据库类型" json:"db_type"`
+	// Redis 逻辑库编号 0-15；非 Redis 类型恒为 0。该列允许 0 值语义
+	// （非 Redis 实例同样存 0），故不加 not null 约束，存量行由
+	// AutoMigrate 自动 ADD COLUMN 后按 default 填 0。
+	DBNumber         int            `gorm:"type:int;null;default:0;comment:Redis逻辑库编号0-15，非Redis类型为0" json:"db_number"`
 	Environment      int            `gorm:"type:int;null;default:null;comment:环境;index" json:"environment"`
 	OrganizationKey  string         `gorm:"type:varchar(256);not null;index:organization_key;comment:搜索路径" json:"organization_key"`
 	OrganizationPath datatypes.JSON `gorm:"type:json;null;default:null;comment:绝对路径" json:"organization_path"`

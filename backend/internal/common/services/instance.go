@@ -12,6 +12,7 @@ import (
 
 	"github.com/keepsty/go_rds/internal/common/forms"
 	"github.com/keepsty/go_rds/internal/common/models"
+	"github.com/keepsty/go_rds/internal/database"
 	inspectModel "github.com/keepsty/go_rds/internal/inspect/models"
 
 	"github.com/gin-gonic/gin"
@@ -33,7 +34,7 @@ func (s *AdminGetInstancesServices) Run() (responseData interface{}, total int64
 		OrganizationKey  string `json:"organization_key"`
 	}
 	var dbs []DBConfig
-	tx := global.App.DB.Select(`a.id,a.instance_id,a.hostname,a.port,a.user,a.use_type,a.db_type,a.organization_path,b.id as environment, 
+	tx := global.App.DB.Select(`a.id,a.instance_id,a.hostname,a.port,a.user,a.use_type,a.db_type,a.db_number,a.organization_path,b.id as environment,
 							b.name as environment_name, a.remark, ifnull(
 								concat(
 									(
@@ -77,6 +78,17 @@ func (s *AdminGetInstancesServices) Run() (responseData interface{}, total int64
 	return &dbs, total, nil
 }
 
+// normalizeDBNumber 将 db_number 规范化为持久化值：
+// 仅 Redis 类型保留传入的 0-15 编号；非 Redis 类型一律置 0，
+// 覆盖「类型从 Redis 改为其他」时的清零场景；Redis 未传时兜底置 0
+// （表单层结构体校验已拦截该情况，此处防御）。
+func normalizeDBNumber(dbType models.EnumType, dbNumber *int) int {
+	if dbType == models.EnumType(database.TypeRedis) && dbNumber != nil {
+		return *dbNumber
+	}
+	return 0
+}
+
 type AdminCreateInstancesService struct {
 	*forms.AdminCreateInstancesForm
 	C *gin.Context
@@ -102,6 +114,7 @@ func (s *AdminCreateInstancesService) Run() error {
 		Password:         encryptPassword,
 		UseType:          s.UseType,
 		DbType:           s.DbType,
+		DBNumber:         normalizeDBNumber(s.DbType, s.DBNumber),
 		Environment:      s.Environment,
 		OrganizationKey:  s.OrganizationKey[len(s.OrganizationKey)-1],
 		OrganizationPath: organizationKeyJson,
@@ -144,6 +157,7 @@ func (s *AdminUpdateInstancesService) Run() error {
 		"user":              s.User,
 		"use_type":          s.UseType,
 		"db_type":           s.DbType,
+		"db_number":         normalizeDBNumber(s.DbType, s.DBNumber),
 		"environment":       s.Environment,
 		"organization_key":  s.OrganizationKey[len(s.OrganizationKey)-1],
 		"organization_path": organizationKeyJson,
