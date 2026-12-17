@@ -5,14 +5,16 @@
 <script setup>
 import { computed } from 'vue';
 import IconClickHouse from './components/IconClickHouse.vue';
+import IconDoris from './components/IconDoris.vue';
 import IconMySQL from './components/IconMySQL.vue';
+import IconRedis from './components/IconRedis.vue';
 import IconTiDB from './components/IconTiDB.vue';
 
 const props = defineProps({
   type: {
     type: String,
     required: true,
-    validator: (value) => ['clickhouse', 'mysql', 'tidb'].includes(value),
+    validator: (value) => ['clickhouse', 'doris', 'mysql', 'redis', 'tidb'].includes(value),
   },
 });
 
@@ -20,8 +22,12 @@ const getDbIcon = computed(() => {
   switch (props.type) {
     case 'clickhouse':
       return IconClickHouse;
+    case 'doris':
+      return IconDoris;
     case 'mysql':
       return IconMySQL;
+    case 'redis':
+      return IconRedis;
     case 'tidb':
       return IconTiDB;
     default:

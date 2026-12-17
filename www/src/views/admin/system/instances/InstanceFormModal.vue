@@ -62,6 +62,18 @@
         <a-input-number v-model:value="formData.port" placeholder="请输入端口" />
       </a-form-item>
 
+      <!-- Redis 专用：DB 编号（0-15），替代 schema 概念 -->
+      <a-form-item v-if="isRedisType" label="DB 编号" name="db_number" has-feedback>
+        <a-input-number
+          v-model:value="formData.db_number"
+          :min="0"
+          :max="15"
+          :precision="0"
+          placeholder="0-15"
+          style="width: 100%"
+        />
+      </a-form-item>
+
       <a-form-item label="用户" name="user" has-feedback>
         <a-input v-model:value="formData.user" placeholder="请输入用户" />
       </a-form-item>
@@ -86,7 +98,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive, computed, watch } from 'vue'
 
 // 定义props和emits
 const props = defineProps({
@@ -120,12 +132,60 @@ const uiData = reactive({
     { value: 'MySQL', label: 'MySQL' },
     { value: 'TiDB', label: 'TiDB' },
     { value: 'ClickHouse', label: 'ClickHouse' },
+    { value: 'Doris', label: 'Doris' },
+    { value: 'Redis', label: 'Redis' },
   ],
   useTypes: [
     { value: '查询', label: '查询' },
     { value: '工单', label: '工单' },
   ],
 })
+
+// 是否 Redis 类型：控制 DB 编号字段显隐与校验
+const isRedisType = computed(() => formData.value?.db_type === 'Redis')
+
+// 各类型默认端口：切换类型时若当前端口仍是其他类型的默认值，则跟随切换
+const DB_TYPE_DEFAULT_PORTS = {
+  MySQL: 3306,
+  TiDB: 4000,
+  ClickHouse: 8123,
+  Doris: 9030, // FE MySQL 协议端口
+  Redis: 6379,
+}
+const defaultPortValues = new Set(Object.values(DB_TYPE_DEFAULT_PORTS))
+
+watch(
+  () => formData.value?.db_type,
+  (newType, oldType) => {
+    if (!newType || newType === oldType) {
+      return
+    }
+    // Redis 选中时初始化 DB 编号
+    if (newType === 'Redis') {
+      const num = Number(formData.value.db_number)
+      const invalid =
+        formData.value.db_number === undefined ||
+        formData.value.db_number === null ||
+        formData.value.db_number === '' ||
+        Number.isNaN(num) ||
+        num < 0 ||
+        num > 15
+      if (invalid) {
+        formData.value.db_number = 0
+      }
+    }
+    // 端口默认值跟随：仅在端口为空或仍是某类型默认端口时覆盖，避免破坏用户自定义端口
+    // 已知局限：编辑实例时若原端口恰好等于其他类型的默认端口（如 MySQL 用了 4000），
+    // 切到其他类型再切回时会被改写为新类型默认值；该行为仅在表单会话内生效，取消即可还原。
+    const targetPort = DB_TYPE_DEFAULT_PORTS[newType]
+    if (targetPort) {
+      const currentPort = Number(formData.value.port)
+      if (!formData.value.port || defaultPortValues.has(currentPort)) {
+        formData.value.port = targetPort
+      }
+    }
+  }
+)
 
 // 表单校验规则（需响应式：编辑/新增切换时 password 是否必填不同）
 const rules = computed(() => ({
@@ -225,6 +285,24 @@ const rules = computed(() => ({
       trigger: ['change', 'blur'],
     },
   ],
+  db_number: [
+    // 仅 Redis 需要 DB 编号（0-15）；非 Redis 时该字段不校验也不提交
+    ...(!isRedisType.value
+      ? []
+      : [
+          { required: true, message: '请输入 Redis DB 编号', trigger: ['change', 'blur'] },
+          {
+            validator: (_, value) => {
+              const num = Number(value)
+              if (!Number.isInteger(num) || num < 0 || num > 15) {
+                return Promise.reject(new Error('DB 编号必须为 0-15 的整数'))
+              }
+              return Promise.resolve()
+            },
+            trigger: ['change', 'blur'],
+          },
+        ]),
+  ],
   remark: [
     { required: true, message: '请输入备注', trigger: ['blur', 'change'] },
     {
@@ -257,6 +335,10 @@ const onSubmit = async () => {
     const payload = { ...(formData.value || {}) }
     if (isEditMode.value && (!payload.password || !(String(payload.password).trim()))) {
       delete payload.password
+    }
+    // 仅 Redis 携带 DB 编号；其他类型不提交该字段
+    if (payload.db_type !== 'Redis') {
+      delete payload.db_number
     }
 
     emit('submit', payload)

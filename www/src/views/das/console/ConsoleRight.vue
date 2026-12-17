@@ -22,7 +22,30 @@
 
     <div class="toolbar-row">
       <a-space class="console-toolbar" size="small" wrap>
-        <a-button type="primary" @click="executeSqlQuery()">
+        <!-- Redis：SQL 能力未实现，展示禁用态 KV 查询入口，不隐藏也不放行 -->
+        <!-- disabled 按钮不派发鼠标事件，需外包一层 span 才能触发 tooltip -->
+        <a-tooltip v-if="isRedisType" :title="REDIS_PENDING_HINT">
+          <span>
+            <a-button type="primary" disabled>
+              <template #icon>
+                <PlayCircleOutlined />
+              </template>
+              KV 查询（建设中）
+            </a-button>
+          </span>
+        </a-tooltip>
+        <!-- Doris：SQL 入口保留，提交时提示通道接入中，不放行请求 -->
+        <a-tooltip v-else-if="isDorisType" :title="DORIS_PENDING_HINT">
+          <span>
+            <a-button type="primary" @click="executeSqlQuery()">
+              <template #icon>
+                <PlayCircleOutlined />
+              </template>
+              执行SQL
+            </a-button>
+          </span>
+        </a-tooltip>
+        <a-button v-else type="primary" @click="executeSqlQuery()">
             <template #icon>
               <PlayCircleOutlined />
             </template>
@@ -42,13 +65,29 @@
               收藏SQL
             </a-button>
           </a-tooltip>
-        <a-button @click="generatorDataDictionary()">
+        <!-- 仅 Redis/Doris 禁用且提示；正常类型渲染无 tooltip 的普通按钮 -->
+        <a-tooltip v-if="isRedisType || isDorisType" :title="isRedisType ? REDIS_PENDING_HINT : DORIS_PENDING_HINT">
+          <span>
+            <a-button @click="generatorDataDictionary()" disabled>
+              <template #icon>
+                <BookOutlined />
+              </template>
+              数据字典
+            </a-button>
+          </span>
+        </a-tooltip>
+        <a-button v-else @click="generatorDataDictionary()">
           <template #icon>
             <BookOutlined />
           </template>
           数据字典
         </a-button>
-        <a-select class="charset-select" v-model:value="uiData.characterSet" @change="saveTabToCache">
+        <a-select
+          v-if="!isRedisType"
+          class="charset-select"
+          v-model:value="uiData.characterSet"
+          @change="saveTabToCache"
+        >
           <a-select-option v-for="item in characterSets" :key="item.key" :value="item.value">
             {{ item.key }}
           </a-select-option>
@@ -149,6 +188,17 @@ const uiData = reactive({
 const currentTabLoading = computed(() => {
   return !!runtime.tableLoadingByTab[uiData.activeKey]
 })
+
+// 门控提示文案：tooltip 与 message.info 统一引用同一常量
+const DORIS_PENDING_HINT = 'Doris 查询通道接入中，敬请期待'
+const REDIS_PENDING_HINT = 'Redis KV 查询建设中，敬请期待'
+
+// 当前实例的数据库类型 → 能力门控
+// Doris：SQL 入口可见但提交拦截（后端查询通道未接入）
+// Redis：KV 查询未实现，展示禁用态入口
+const currentDbType = computed(() => (uiData.db_type || '').toLowerCase())
+const isRedisType = computed(() => currentDbType.value === 'redis')
+const isDorisType = computed(() => currentDbType.value === 'doris')
 
 const editorHeightPx = computed(() => `${Math.max(180, props.editorHeight || 280)}px`)
 
@@ -326,6 +376,15 @@ const executeSqlQuery = async () => {
     return
   }
   const dbType = uiData.db_type?.toLowerCase()
+  // 能力门控：Doris 查询通道未接入，Redis KV 查询未实现——一律不放行
+  if (dbType === 'doris') {
+    message.info(DORIS_PENDING_HINT)
+    return
+  }
+  if (dbType === 'redis') {
+    message.info(REDIS_PENDING_HINT)
+    return
+  }
   const payLoad = {
     instance_id: uiData.instance_id,
     schema: uiData.schema,
