@@ -218,7 +218,13 @@ func connect(cfg database.ConnectionConfig) (*sql.DB, error) {
 }
 
 // buildDSN 由连接配置构造 MySQL 协议 DSN。独立为内部函数以便单测断言参数。
+// 拨号超时尊重 cfg.Timeout（>0 时覆盖默认 3s）；cfg.SessionParams 作为
+// DSN Params 原样透传（会话变量），nil 时行为不变。
 func buildDSN(cfg database.ConnectionConfig) string {
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = dialTimeout
+	}
 	config := mysql.Config{
 		User:                 cfg.User,
 		Passwd:               cfg.Password,
@@ -226,7 +232,8 @@ func buildDSN(cfg database.ConnectionConfig) string {
 		Addr:                 fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
 		DBName:               cfg.Schema,
 		AllowNativePasswords: true,
-		Timeout:              dialTimeout,
+		Params:               cfg.SessionParams,
+		Timeout:              timeout,
 	}
 	return config.FormatDSN()
 }

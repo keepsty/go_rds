@@ -73,6 +73,31 @@ func TestBuildDSN(t *testing.T) {
 	assert.Equal(t, 3*time.Second, parsed.Timeout, "拨号超时约定为 3s 量级")
 }
 
+// TestBuildDSNSessionParamsAndTimeout cfg.SessionParams 透传为 DSN Params；
+// cfg.Timeout > 0 时覆盖默认拨号超时，<=0 时回退默认 3s。
+func TestBuildDSNSessionParamsAndTimeout(t *testing.T) {
+	cfg := database.ConnectionConfig{
+		Host:          "10.0.0.8",
+		Port:          9030,
+		User:          "doris_user",
+		Password:      "p",
+		Schema:        "analytics",
+		Timeout:       5 * time.Second,
+		SessionParams: map[string]string{"group_concat_max_len": "1073741824"},
+	}
+	parsed, err := mysql.ParseDSN(buildDSN(cfg))
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Second, parsed.Timeout, "cfg.Timeout > 0 应覆盖默认拨号超时")
+	assert.Equal(t, "1073741824", parsed.Params["group_concat_max_len"])
+
+	cfg.Timeout = 0
+	cfg.SessionParams = nil
+	parsed, err = mysql.ParseDSN(buildDSN(cfg))
+	require.NoError(t, err)
+	assert.Equal(t, dialTimeout, parsed.Timeout, "cfg.Timeout <= 0 应回退默认拨号超时")
+	assert.Empty(t, parsed.Params, "SessionParams 为 nil 时不注入参数")
+}
+
 // ---------- 伪驱动：离线验证 Query/Explain/MaxRows/NULL/影响行数 ----------
 
 // lastPreparedQuery / lastOpenDSN 记录伪驱动最近收到的语句与 DSN，

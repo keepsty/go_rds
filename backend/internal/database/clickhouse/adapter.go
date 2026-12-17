@@ -78,6 +78,8 @@ func (a *Adapter) Close() error {
 // connect 独立建连（对齐 das/dao/clickhouse.go 的 connect：
 // LZ4 压缩、DialTimeout 3s、单连接），用后由调用方负责关闭。
 // Ping 使用调用方传入的 ctx；请求级超时由调用方通过 withTimeout 施加。
+// cfg.SessionParams 作为 Options.Settings 透传（连接级会话设置，
+// 对齐 dao.ClickhouseDB.Settings），nil 时行为不变。
 func (a *Adapter) connect(ctx context.Context, cfg database.ConnectionConfig) (driver.Conn, error) {
 	conn, err := clickhouse.Open(&clickhouse.Options{
 		Addr: []string{fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)},
@@ -92,6 +94,7 @@ func (a *Adapter) connect(ctx context.Context, cfg database.ConnectionConfig) (d
 		DialTimeout:  dialTimeout,
 		MaxOpenConns: 1,
 		MaxIdleConns: 1,
+		Settings:     buildSettings(cfg.SessionParams),
 	})
 	if err != nil {
 		return nil, err
@@ -121,6 +124,7 @@ func (a *Adapter) Explain(ctx context.Context, cfg database.ConnectionConfig, re
 // executeQuery Query/Explain 的公共执行体，errPrefix 用于错误 wrap 区分调用来源。
 // 请求级超时覆盖整个执行体（建连、conn.Query 与行迭代）：
 // req.Timeout 优先，未设置时回退 cfg.Timeout，均未设置则不额外限制。
+// req.Schema 非空时覆盖 cfg.Schema（tidb/doris 同语义，Auth.Database 即库概念）。
 func (a *Adapter) executeQuery(ctx context.Context, cfg database.ConnectionConfig, req database.QueryRequest, errPrefix string) (database.QueryResult, error) {
 	start := time.Now()
 
@@ -132,7 +136,7 @@ func (a *Adapter) executeQuery(ctx context.Context, cfg database.ConnectionConfi
 	ctx, cancel := withTimeout(ctx, timeout)
 	defer cancel()
 
-	conn, err := a.connect(ctx, cfg)
+	conn, err := a.connect(ctx, withSchemaOverride(cfg, req))
 	if err != nil {
 		return database.QueryResult{}, fmt.Errorf("%s: %w", errPrefix, err)
 	}
@@ -237,4 +241,28 @@ func withTimeout(ctx context.Context, d time.Duration) (context.Context, context
 		return ctx, func() {}
 	}
 	return context.WithTimeout(ctx, d)
+}
+
+// buildSettings 将 ConnectionConfig.SessionParams 转换为 clickhouse.Settings
+// （Options.Settings 类型为 map[string]any，协议层最终以字符串下发，
+// 字符串值经 fmt.Sprint 后与原 dao 直传 map[string]any 的线上值一致）。
+// 空参返回 nil，对齐原 dao 未传 Settings 时的行为。
+func buildSettings(sessionParams map[string]string) clickhouse.Settings {
+	if len(sessionParams) == 0 {
+		return nil
+	}
+	settings := make(clickhouse.Settings, len(sessionParams))
+	for k, v := range sessionParams {
+		settings[k] = v
+	}
+	return settings
+}
+
+// withSchemaOverride req.Schema 非空时覆盖 cfg.Schema（与 tidb/doris 适配器
+// 同语义；ClickHouse 的 Auth.Database 即库概念），为空时沿用 cfg.Schema。
+func withSchemaOverride(cfg database.ConnectionConfig, req database.QueryRequest) database.ConnectionConfig {
+	if req.Schema != "" {
+		cfg.Schema = req.Schema
+	}
+	return cfg
 }

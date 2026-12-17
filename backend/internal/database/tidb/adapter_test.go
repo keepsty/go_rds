@@ -82,6 +82,34 @@ func TestBuildDSNDefaults(t *testing.T) {
 	assert.Empty(t, cfg.Params)
 }
 
+// TestSessionParamsInDSN openConn 将 cfg.SessionParams 透传为 DSN Params：
+// 业务层（das 执行链）以 SessionParams 承载原 dao.DB.Params 的会话变量。
+func TestSessionParamsInDSN(t *testing.T) {
+	withFakeDriver(t)
+	a := New()
+
+	cfg := fakeCfg()
+	cfg.SessionParams = map[string]string{
+		"group_concat_max_len": "1073741824",
+		"sql_mode":             `""`,
+	}
+	_, err := a.Query(context.Background(), cfg, database.QueryRequest{SQL: "SELECT 1"})
+	require.NoError(t, err)
+
+	parsed, err := mysql.ParseDSN(lastOpenDSN)
+	require.NoError(t, err)
+	assert.Equal(t, "1073741824", parsed.Params["group_concat_max_len"])
+	assert.Equal(t, `""`, parsed.Params["sql_mode"])
+
+	// nil SessionParams：不注入任何参数（与原 dao 行为一致）
+	cfg.SessionParams = nil
+	_, err = a.Query(context.Background(), cfg, database.QueryRequest{SQL: "SELECT 1"})
+	require.NoError(t, err)
+	parsed, err = mysql.ParseDSN(lastOpenDSN)
+	require.NoError(t, err)
+	assert.Empty(t, parsed.Params)
+}
+
 // ---------- 伪驱动：离线验证路由分派/AffectedRows/截断/错误分支 ----------
 
 // lastPreparedQuery / lastOpenDSN 记录伪驱动最近收到的语句与 DSN，

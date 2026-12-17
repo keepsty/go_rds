@@ -14,6 +14,8 @@ import (
 	"github.com/keepsty/go_rds/internal/das/models"
 	"github.com/keepsty/go_rds/internal/das/parser"
 
+	commonModels "github.com/keepsty/go_rds/internal/common/models"
+
 	"github.com/gin-contrib/requestid"
 	"github.com/gin-gonic/gin"
 	"github.com/pingcap/tidb/pkg/parser/ast"
@@ -161,9 +163,13 @@ func (s *ExecuteMySQLQueryService) Run() (ResponseData, error) {
 	global.App.DB.Model(&models.InsightDASRecords{}).
 		Where("request_id=? and username=?", requestid.Get(s.C), s.Username).
 		Update("RewriteSqltext", SQLText)
-	// 调用mysql和tidb执行接口
-	var executeApi ExecuteApi = MySQLExecuteApi{ExecuteMySQLQueryForm: s.ExecuteMySQLQueryForm, Ctx: s.C.Request.Context()}
-	columns, data, duration, err := CalculateDuration(instanceCfg, executeApi.Execute)
+	// 调用mysql和tidb执行接口：Wave 3（B7）切换为统一适配层——审计记录、
+	// 类型校验、parser 解析、语句白名单、库表权限与 SQL 重写逻辑均保持不变，
+	// 仅替换执行通道；SessionParams 透传原 dao.DB.Params 的相同参数（表单 params）
+	ctx := s.C.Request.Context()
+	columns, data, duration, err := CalculateDuration(instanceCfg, func(cfg commonModels.InsightInstances) (*[]string, *[]map[string]interface{}, error) {
+		return executeViaAdapter(ctx, DbType, cfg, s.Schema, s.SQLText, requestid.Get(s.C), s.Params)
+	})
 	if err != nil {
 		return responseData, err
 	}

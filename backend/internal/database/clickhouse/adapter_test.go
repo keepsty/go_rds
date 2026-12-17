@@ -46,6 +46,30 @@ func TestCloseStateless(t *testing.T) {
 	assert.NoError(t, a.Close())
 }
 
+// TestBuildSettings SessionParams → Options.Settings 转换：
+// 键值原样映射；空参返回 nil（对齐原 dao 未传 Settings 时的行为）。
+func TestBuildSettings(t *testing.T) {
+	assert.Nil(t, buildSettings(nil))
+	assert.Nil(t, buildSettings(map[string]string{}))
+
+	settings := buildSettings(map[string]string{
+		"max_execution_time":   "30",
+		"group_concat_max_len": "1073741824",
+	})
+	assert.Len(t, settings, 2)
+	assert.Equal(t, "30", settings["max_execution_time"])
+	assert.Equal(t, "1073741824", settings["group_concat_max_len"])
+}
+
+// TestWithSchemaOverride req.Schema 非空时覆盖 cfg.Schema，为空时沿用
+// cfg.Schema（与 tidb/doris 适配器同语义）。
+func TestWithSchemaOverride(t *testing.T) {
+	cfg := database.ConnectionConfig{Schema: "cfg_db"}
+
+	assert.Equal(t, "cfg_db", withSchemaOverride(cfg, database.QueryRequest{SQL: "SELECT 1"}).Schema)
+	assert.Equal(t, "req_db", withSchemaOverride(cfg, database.QueryRequest{SQL: "SELECT 1", Schema: "req_db"}).Schema)
+}
+
 // TestQueryUnreachableHost 不可达地址 Query 报错不 panic。
 func TestQueryUnreachableHost(t *testing.T) {
 	a := New()

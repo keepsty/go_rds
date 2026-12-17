@@ -53,11 +53,21 @@ type ConnectionConfig struct {
 	User       string
 	Password   string
 	Schema     string
-	Timeout    time.Duration
+	// Timeout 拨号超时覆盖：>0 时覆盖适配器默认拨号超时（3s），<=0 时使用默认值。
+	// 语句级超时不由本字段承担——由 QueryRequest.Timeout 控制（req.Timeout 未设置
+	// 时适配器可回退本字段，现状即如此，见各适配器 Query 实现）。
+	Timeout time.Duration
+	// SessionParams 连接级会话参数（如 group_concat_max_len、sql_mode）。
+	// tidb/doris：作为 DSN Params 透传；clickhouse：作为 Options.Settings；
+	// redis：忽略。nil 时与现行为一致（tidb/doris 不注入默认 sql_mode）。
+	SessionParams map[string]string
 }
 
-// QueryRequest 统一查询请求。SQL 为待执行语句；Schema 为目标库；
-// MaxRows 为返回行数上限（<=0 表示由适配器/服务层决定默认值）。
+// QueryRequest 统一查询请求。SQL 为待执行语句；MaxRows 为返回行数上限
+// （<=0 表示由适配器/服务层决定默认值）。
+//
+// Schema 语义：非空时覆盖 ConnectionConfig.Schema（tidb/doris 已实现；
+// clickhouse 按需接线，Auth.Database 即库概念，同样支持覆盖）。
 type QueryRequest struct {
 	SQL       string
 	Schema    string

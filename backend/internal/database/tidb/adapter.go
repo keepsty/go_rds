@@ -91,8 +91,10 @@ func buildDSN(host string, port int, user, password, schema string, timeout time
 // MaxIdleConns=0，用后由调用方 Close，杜绝跨请求复用带来的会话状态残留
 // （如会话变量、临时表）。注意 sql.Open 是惰性的，真实拨号错误由后续
 // Ping/Query/Exec 返回。dial 超时取 cfg.Timeout，未设置时回退默认值。
+// cfg.SessionParams 作为 DSN Params 原样透传（会话变量，如
+// group_concat_max_len、sql_mode），nil 时与 das/dao/db.go 一致不注入参数。
 func openConn(cfg database.ConnectionConfig) (*sql.DB, error) {
-	dsn := buildDSN(cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.Schema, cfg.Timeout, nil)
+	dsn := buildDSN(cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.Schema, cfg.Timeout, cfg.SessionParams)
 	db, err := sql.Open(driverName, dsn)
 	if err != nil {
 		return nil, err

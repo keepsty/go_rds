@@ -14,9 +14,12 @@ import (
 	"github.com/keepsty/go_rds/internal/das/models"
 	"github.com/keepsty/go_rds/internal/das/parser"
 
+	commonModels "github.com/keepsty/go_rds/internal/common/models"
+
 	"github.com/gin-contrib/requestid"
 	"github.com/gin-gonic/gin"
 	"github.com/pingcap/tidb/pkg/parser/ast"
+	"github.com/spf13/cast"
 	"gorm.io/datatypes"
 )
 
@@ -161,9 +164,14 @@ func (s *ExecuteClickHouseQueryService) Run() (ResponseData, error) {
 	global.App.DB.Model(&models.InsightDASRecords{}).
 		Where("request_id=? and username=?", requestid.Get(s.C), s.Username).
 		Update("RewriteSqltext", SQLText)
-	// 调用clickhouse执行接口
-	var executeApi ExecuteApi = ClickHouseExecuteApi{ExecuteClickHouseQueryForm: s.ExecuteClickHouseQueryForm, Ctx: s.C.Request.Context()}
-	columns, data, duration, err := CalculateDuration(instance, executeApi.Execute)
+	// 调用clickhouse执行接口：Wave 3（B7）切换为统一适配层——审计记录、
+	// 类型校验、parser 解析、语句白名单、库表权限与 SQL 重写逻辑均保持不变，
+	// 仅替换执行通道；SessionParams 承载原 dao.ClickhouseDB.Settings 的相同参数
+	// （表单 params 经 cast 字符串化，与协议层 fmt.Sprint 下发的线上值一致）
+	ctx := s.C.Request.Context()
+	columns, data, duration, err := CalculateDuration(instance, func(cfg commonModels.InsightInstances) (*[]string, *[]map[string]interface{}, error) {
+		return executeViaAdapter(ctx, DbType, cfg, s.Schema, s.SQLText, requestid.Get(s.C), cast.ToStringMapString(s.Params))
+	})
 	if err != nil {
 		return responseData, err
 	}

@@ -1,20 +1,16 @@
 package services
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/keepsty/go_rds/internal/global"
-	"github.com/keepsty/go_rds/pkg/utils"
-
-	commonModels "github.com/keepsty/go_rds/internal/common/models"
-	"github.com/keepsty/go_rds/internal/das/dao"
-	"github.com/keepsty/go_rds/internal/das/forms"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+
+	commonModels "github.com/keepsty/go_rds/internal/common/models"
 )
 
 // 获取DB配置
@@ -74,62 +70,7 @@ type ResponseData struct {
 }
 
 // 执行接口
-type ExecuteApi interface {
-	Execute(instanceCfg commonModels.InsightInstances) (*[]string, *[]map[string]interface{}, error)
-}
-
-type ClickHouseExecuteApi struct {
-	*forms.ExecuteClickHouseQueryForm
-	Ctx context.Context
-}
-
-func (m ClickHouseExecuteApi) Execute(instanceCfg commonModels.InsightInstances) (*[]string, *[]map[string]interface{}, error) {
-	// 解密密码
-	plainPassword, err := utils.Decrypt(instanceCfg.Password)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	db := dao.ClickhouseDB{
-		User:     instanceCfg.User,
-		Password: plainPassword,
-		Host:     instanceCfg.Hostname,
-		Port:     instanceCfg.Port,
-		Database: m.Schema,
-		Settings: m.Params,
-		Ctx:      m.Ctx,
-	}
-	columns, data, err := db.Query(m.SQLText)
-	if err != nil {
-		return nil, nil, err
-	}
-	return columns, data, nil
-}
-
-type MySQLExecuteApi struct {
-	*forms.ExecuteMySQLQueryForm
-	Ctx context.Context
-}
-
-func (m MySQLExecuteApi) Execute(instanceCfg commonModels.InsightInstances) (*[]string, *[]map[string]interface{}, error) {
-	// 解密密码
-	plainPassword, err := utils.Decrypt(instanceCfg.Password)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	db := dao.DB{
-		User:     instanceCfg.User,
-		Password: plainPassword,
-		Host:     instanceCfg.Hostname,
-		Port:     instanceCfg.Port,
-		Database: m.Schema,
-		Params:   m.Params,
-		Ctx:      m.Ctx,
-	}
-	columns, data, err := db.Query(m.SQLText)
-	if err != nil {
-		return nil, nil, err
-	}
-	return columns, data, nil
-}
+// ExecuteApi/MySQLExecuteApi/ClickHouseExecuteApi 已于 Wave 3（B7）退役：
+// 执行链切换为统一适配层，见 adapter_registry.go 的 executeViaAdapter。
+// 原 dao.DB / dao.ClickhouseDB 仍被 tablemeta/tables/dbdict/admin 等
+// 非执行链调用点使用，待后续任务统一迁移后随 dao 一并退役。

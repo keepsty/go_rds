@@ -16,9 +16,54 @@ import (
 	"github.com/keepsty/go_rds/internal/global"
 	"github.com/keepsty/go_rds/pkg/utils"
 
-	"github.com/keepsty/go_rds/internal/das/dao"
 	"github.com/keepsty/go_rds/internal/das/models"
+	"github.com/keepsty/go_rds/internal/database"
+	"github.com/keepsty/go_rds/internal/database/tidb"
 )
+
+// killTiDBRegistry tasks 模块专用 Registry；包内懒初始化（sync.Once），
+// 与 das services 的适配层接入方式一致，不依赖 bootstrap/app 注册。
+var (
+	killTiDBRegistryOnce sync.Once
+	killTiDBRegistry     *database.Registry
+)
+
+func getKillTiDBRegistry() *database.Registry {
+	killTiDBRegistryOnce.Do(func() {
+		killTiDBRegistry = database.NewRegistry()
+		killTiDBRegistry.Register(tidb.New())
+	})
+	return killTiDBRegistry
+}
+
+// killTiDBAdapter 取 TiDB SQL 适配器（能力校验 CapSQLQuery）。
+func killTiDBAdapter() (database.SQLAdapter, error) {
+	if err := getKillTiDBRegistry().RequireCapability(database.TypeTiDB, database.CapSQLQuery); err != nil {
+		return nil, fmt.Errorf("TiDB 适配器暂不支持查询能力: %w", err)
+	}
+	a, err := getKillTiDBRegistry().Get(database.TypeTiDB)
+	if err != nil {
+		return nil, fmt.Errorf("TiDB 适配器未注册: %w", err)
+	}
+	sqlAdapter, ok := a.(database.SQLAdapter)
+	if !ok {
+		return nil, fmt.Errorf("TiDB 适配器未实现 SQLAdapter")
+	}
+	return sqlAdapter, nil
+}
+
+// killTiDBConnCfg 由查询记录构造连接配置；schema 固定 information_schema
+// （对齐原 dao.DB.Database），拨号超时对齐原 dao.DB.Open 固定 3s。
+func killTiDBConnCfg(row tidbQueryRecord, plainPassword string) database.ConnectionConfig {
+	return database.ConnectionConfig{
+		Host:     row.Hostname,
+		Port:     row.Port,
+		User:     row.User,
+		Password: plainPassword,
+		Schema:   "information_schema",
+		Timeout:  3 * time.Second,
+	}
+}
 
 type tidbQueryRecord struct {
 	Username  string
@@ -64,15 +109,33 @@ func (k *KillTiDBQuery) match(row tidbQueryRecord) (*[]string, *[]map[string]int
 	if err != nil {
 		return nil, nil, err
 	}
-	db := dao.DB{
-		User:     row.User,
-		Password: plainPassword,
-		Host:     row.Hostname,
-		Port:     row.Port,
-		Database: "information_schema",
-		Ctx:      ctx,
+	adapter, err := killTiDBAdapter()
+	if err != nil {
+		return nil, nil, err
 	}
-	return db.Query(query)
+	// 语句级超时对齐原 3s ctx deadline（覆盖建连与查询全过程）
+	req := database.QueryRequest{SQL: query, Timeout: 3 * time.Second}
+	res, err := adapter.Query(ctx, killTiDBConnCfg(row, plainPassword), req)
+	if err != nil {
+		return nil, nil, err
+	}
+	columns, data := queryResultToMaps(res)
+	return columns, data, nil
+}
+
+// queryResultToMaps 将适配层结果转换为原 dao.DB.Query 的行 map 形式。
+// information_schema.processlist 列名唯一，无需重复列名重命名。
+func queryResultToMaps(res database.QueryResult) (*[]string, *[]map[string]interface{}) {
+	columns := res.Columns
+	rows := make([]map[string]interface{}, 0, len(res.Rows))
+	for _, row := range res.Rows {
+		m := make(map[string]interface{}, len(columns))
+		for i, v := range row {
+			m[columns[i]] = v
+		}
+		rows = append(rows, m)
+	}
+	return &columns, &rows
 }
 
 func (k *KillTiDBQuery) update(request_id string) {
@@ -89,6 +152,10 @@ func (k *KillTiDBQuery) kill(row tidbQueryRecord) {
 	if err != nil {
 		return
 	}
+	adapter, err := killTiDBAdapter()
+	if err != nil {
+		return
+	}
 	for _, d := range *data {
 		killUser, ok := d["USER"].(string)
 		if !ok {
@@ -101,17 +168,13 @@ func (k *KillTiDBQuery) kill(row tidbQueryRecord) {
 			}
 			queryID, _ := strconv.Atoi(idStr)
 			query := fmt.Sprintf("kill tidb query %d", queryID)
+			// KILL 语句走适配器执行路径（resultless → ExecContext），
+			// 语句级超时对齐原 3s ctx deadline
 			ctx, cancel := context.WithTimeout(context.Background(), 3000*time.Millisecond)
-			defer cancel()
-			db := dao.DB{
-				User:     row.User,
-				Password: plainPassword,
-				Host:     row.Hostname,
-				Port:     row.Port,
-				Database: "information_schema",
-				Ctx:      ctx,
-			}
-			if err := db.Execute(query); err != nil {
+			_, err := adapter.Query(ctx, killTiDBConnCfg(row, plainPassword),
+				database.QueryRequest{SQL: query, Timeout: 3 * time.Second})
+			cancel()
+			if err != nil {
 				global.App.Log.Errorf("`kill tidb query %d` Faild, RequestID: %s, Error:%s", queryID, row.RequestID, err.Error())
 			} else {
 				global.App.Log.Infof("`kill tidb query %d` Success, RequestID: %s,", queryID, row.RequestID)
