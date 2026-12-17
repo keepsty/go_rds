@@ -104,12 +104,21 @@ func (InsightOrderLogs) TableName() string {
 	return "insight_order_logs"
 }
 
-// 任务进度枚举（InsightOrderTasks.Progress 对应的 ENUM）
+// 工单任务进度枚举（InsightOrderTasks.Progress 对应的 ENUM）
 const (
 	TaskProgressPending   models.EnumType = "PENDING"
 	TaskProgressExecuting models.EnumType = "EXECUTING"
 	TaskProgressCompleted models.EnumType = "COMPLETED"
 	TaskProgressFailed    models.EnumType = "FAILED"
+	// TaskProgressUnknown C4 新增：DDL 执行结果状态待确认（TiDB 客户端超时/
+	// 连接中断且 ddl_jobs 显示 Job 仍在执行或无法定位）。
+	// 注意：gorm tag 的 ENUM 列定义保持四值不变，UNKNOWN 直接落库会被
+	// MySQL ENUM 校验拒绝（"Data truncated"）；当前落库策略为写入安全值
+	// TaskProgressFailed，真实语义由 result JSON 的 pending_confirm:true
+	// 标记承载（见 services/execute_tasks.go classifyTaskError）。列扩展由
+	// docs/migrations/2026-12-17-task-progress-unknown.sql 在发布窗口执行
+	//（代码常量先行、脚本改表，参照 B8 模式），脚本执行后可切换真枚举落库。
+	TaskProgressUnknown models.EnumType = "UNKNOWN"
 )
 
 // DB 类型枚举（InsightOrderRecords.DBType / InsightOrderTasks.DBType 对应的 ENUM）。

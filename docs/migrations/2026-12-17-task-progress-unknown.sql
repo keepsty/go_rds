@@ -1,0 +1,71 @@
+-- ============================================================================
+-- GORDS Wave 4 / C4：工单任务 progress 枚举扩展（新增 UNKNOWN 状态待确认）
+-- ============================================================================
+--
+-- 变更目的：
+--   TiDB 原生 DDL 由 DDL owner 异步执行：客户端连接超时/取消/中断时，
+--   DB 端 DDL Job 可能仍在运行。执行链路（orders/api/tidb/ddl.go）已改为
+--   先查 information_schema.ddl_jobs 定性：Job 已完成→成功、已失败/回滚→
+--   失败、仍在执行或无法定位→UNKNOWN（状态待确认，禁止盲目重试）。
+--   任务表 progress 的 ENUM 需增加 'UNKNOWN' 取值以承载该语义。
+--
+--   应用代码侧已随 C4 代码先行：
+--   - orders/models/models.go 新增 TaskProgressUnknown = "UNKNOWN" 常量；
+--   - orders/services/execute_tasks.go 对"状态待确认"错误当前落库安全值
+--     FAILED，并在 result JSON 写入 pending_confirm:true 标记承载真实语义
+--     （progress 列未扩展前 UNKNOWN 直接写入会被 ENUM 校验拒绝）。
+--   本脚本执行后，代码侧可切换为 TaskProgressUnknown 真枚举值落库。
+--
+-- 影响表：
+--   - insight_order_tasks    工单任务表（progress 列，原注释「进度」，默认 'PENDING'）
+--
+-- 部署顺序要求（重要）：
+--   当前代码对 UNKNOWN 落库仍取安全值 FAILED，本脚本执行时机相对新代码
+--   发布无硬性先后约束；但需注意 gorm AutoMigrate 的列回退风险：
+--   旧版本二进制重启时，bootstrap 的 AutoMigrate 会按旧 gorm tag
+--   （四值 ENUM）比对现表结构，可能将列改回四值。因此：
+--     1. 建议发布窗口内先执行本脚本，再发布新版本二进制；
+--     2. 脚本执行后、切换真枚举落库的代码发布前，禁止旧版本二进制重启
+--        （否则列可能被 AutoMigrate 改回四值，后续 UNKNOWN 写入将报错）。
+--
+-- 执行前检查（人工确认项）：
+--   1. 备份 insight_order_tasks 表；
+--   2. 用 SHOW CREATE TABLE 核对 progress 列当前的 COMMENT / 可空性 /
+--      默认值。注意：DEFAULT 'PENDING' 来自 gorm tag 的 default 声明
+--      （现网列据此建出，MODIFY 漏写会静默丢失默认值）；NOT NULL 在
+--      gorm tag 中未声明，属按现网惯例的预设值。两者均非事实来源——
+--      可空性与默认值必须经 SHOW CREATE TABLE 核对后确认或调整
+--      （现列为允许 NULL 时须去掉 NOT NULL；现网默认值与 'PENDING'
+--      不符时以现网为准），未经核对不得直接执行；
+--   3. 确认存量数据不含非法值：
+--      SELECT count(*) FROM insight_order_tasks
+--       WHERE progress IS NULL OR progress NOT IN
+--             ('PENDING','EXECUTING','COMPLETED','FAILED');
+--      （ENUM 列本不该有非法值，此为防万一；
+--       progress 为 NULL 的行不影响 ENUM 尾部追加，可忽略。）
+--   4. 在测试环境验证后，生产执行需人工批准。
+--
+-- 回滚方案：
+--   前置条件：insight_order_tasks 不存在 progress='UNKNOWN' 的记录
+--   （SELECT count(*) FROM insight_order_tasks WHERE progress='UNKNOWN'
+--     须为 0；若存在，先人工核对其真实状态并改写为安全值），否则反向
+--   MODIFY 会因非法枚举值失败。满足前置后执行（DEFAULT 恢复原 gorm tag
+--   default，与正向同理须与现网核对一致）：
+--     ALTER TABLE insight_order_tasks
+--       MODIFY COLUMN progress ENUM('PENDING','EXECUTING','COMPLETED','FAILED') DEFAULT 'PENDING' COMMENT '进度';
+--
+-- 兼容性说明：
+--   - ENUM 追加取值（尾部追加）为在线 DDL，不重写表数据，锁影响可忽略；
+--   - 若中间版本曾回滚删除过枚举值，追加顺序可能与历史 ENUM 定义不一致，
+--     触发表重建，需在低峰期执行（执行前检查第 2 项可发现该情况）；
+--   - Go 驱动扫描 ENUM 字面量为字符串，旧二进制读到 progress='UNKNOWN'
+--     行本身不会报错，但旧代码不认识该值（按非 COMPLETED/EXECUTING 处理）；
+--     真正的风险是旧版本二进制重启时 AutoMigrate 按旧 tag 将列改回四值
+--     （见部署顺序要求）；
+--   - result JSON 的 pending_confirm:true 标记与 progress 值相互独立：
+--     即使本脚本暂缓执行，"状态待确认"语义仍通过标记与错误信息可辨识。
+--   - 本脚本的 ALTER 会在从库重放：ENUM 尾部追加为瞬时 DDL（不重写表数据），
+--     通常无复制延迟顾虑；MGR 或大规模复制集群建议执行前再确认一次。
+
+ALTER TABLE insight_order_tasks
+  MODIFY COLUMN progress ENUM('PENDING','EXECUTING','COMPLETED','FAILED','UNKNOWN') DEFAULT 'PENDING' COMMENT '进度';

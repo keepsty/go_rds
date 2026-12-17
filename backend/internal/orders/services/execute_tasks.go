@@ -11,7 +11,9 @@ import (
 	"github.com/keepsty/go_rds/pkg/utils"
 
 	"github.com/keepsty/go_rds/internal/orders/api/base"
+	"github.com/keepsty/go_rds/internal/orders/api/clickhouse"
 	"github.com/keepsty/go_rds/internal/orders/api/execute"
+	"github.com/keepsty/go_rds/internal/orders/api/tidb"
 	"github.com/keepsty/go_rds/internal/orders/forms"
 	ordersModels "github.com/keepsty/go_rds/internal/orders/models"
 
@@ -135,6 +137,64 @@ func sendExportFileInfoToApplicant(orderID uuid.UUID) {
 		Order: &record,
 		Task:  &task,
 	})
+}
+
+// classifyTaskError 将执行错误分类为任务进度与"状态待确认"标记
+// （W0-B 错误→FAILED 模式扩展，C4 新增状态待确认路径）
+func classifyTaskError(err error) (taskProgress string, pendingConfirm bool) {
+	// "状态待确认"错误统一判定（两类执行器语义一致：执行已提交但结果
+	// 未经确认，禁止盲目重试）：
+	// - TiDB DDL：tidb.DDLStatePendingConfirmError（执行器直接返回）；
+	// - CH mutation：*clickhouse.MutationPendingError——C3 执行器将其包装在
+	//   base.SQLExecuteError.Err 内返回。
+	//
+	// 错误形态不对称说明（C4 质量审查#3）：TiDB 错误为值类型、CH 错误为
+	// 指针类型，errors.As 目标类型必须与之一一对应（值/指针不匹配则永不命中），
+	// 故声明两个不同类型的目标变量分别探测。统一方向：后续若重构执行器
+	// 错误契约，建议统一为指针类型并实现公共标记接口（如
+	// PendingConfirmError interface{ pendingConfirm() }），此处即可收敛为
+	// 单个 errors.As 目标。
+	//
+	// base.SQLExecuteError.Unwrap 已加固（见 base/errors.go），errors.As 可
+	// 直接穿透 SQLExecuteError 解包内部错误；下方第二分支为兼容保留
+	//（冗余但无害），防执行器侧改为其他无 Unwrap 的包装类型时漏判。
+	var ddlPending tidb.DDLStatePendingConfirmError
+	var mutationPending *clickhouse.MutationPendingError
+	if errors.As(err, &ddlPending) || errors.As(err, &mutationPending) {
+		return string(ordersModels.TaskProgressFailed), true
+	}
+	if e, ok := err.(base.SQLExecuteError); ok && errors.As(e.Err, &mutationPending) {
+		return string(ordersModels.TaskProgressFailed), true
+	}
+	// 两类"状态待确认"均落库 ENUM 内安全值 FAILED（progress 列不含
+	// 'UNKNOWN'，直接写入会被 MySQL ENUM 校验拒绝），真实语义由 result JSON
+	// 的 pending_confirm 标记承载（markPendingConfirm）；列扩展脚本
+	// docs/migrations/2026-12-17-task-progress-unknown.sql 执行后切换为
+	// ordersModels.TaskProgressUnknown 真枚举落库。
+	switch err.(type) {
+	case base.RollbackSQLError:
+		return string(ordersModels.TaskProgressCompleted), false
+	case base.SQLExecuteError:
+		return string(ordersModels.TaskProgressFailed), false
+	default:
+		return string(ordersModels.TaskProgressFailed), false
+	}
+}
+
+// markPendingConfirm 在任务 result JSON 中追加 pending_confirm:true 标记，
+// 用于前端/人工识别"状态待确认"任务（UNKNOWN 落库安全值的真实语义载体）。
+// JSON 解析/序列化失败时原样返回，不影响原有 result 内容。
+func markPendingConfirm(resultJSON string) string {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(resultJSON), &m); err != nil {
+		return resultJSON
+	}
+	m["pending_confirm"] = true
+	out, err := json.Marshal(m)
+	if err != nil {
+		return resultJSON
+	}
+	return string(out)
 }
 
 // 执行任务
@@ -267,15 +327,9 @@ func (s *ExecuteTaskService) Run() (err error) {
 
 	// 返回错误，更新任务状态
 	if err != nil {
-		var taskProgress string
-		// 错误类型断言，可以添加更多状态
-		switch err.(type) {
-		case base.SQLExecuteError:
-			taskProgress = "FAILED"
-		case base.RollbackSQLError:
-			taskProgress = "COMPLETED"
-		default:
-			taskProgress = "FAILED"
+		taskProgress, pendingConfirm := classifyTaskError(err)
+		if pendingConfirm {
+			data = markPendingConfirm(data)
 		}
 		global.App.DB.Model(&ordersModels.InsightOrderTasks{}).
 			Where("task_id=? and order_id=?", s.TaskID, s.OrderID).
@@ -367,15 +421,9 @@ func (s *ExecuteBatchTasksService) Run() (err error) {
 
 		// 返回错误，更新任务状态
 		if err != nil {
-			var taskProgress string
-			// 错误类型断言，可以添加更多状态
-			switch err.(type) {
-			case base.SQLExecuteError:
-				taskProgress = "FAILED"
-			case base.RollbackSQLError:
-				taskProgress = "COMPLETED"
-			default:
-				taskProgress = "FAILED"
+			taskProgress, pendingConfirm := classifyTaskError(err)
+			if pendingConfirm {
+				data = markPendingConfirm(data)
 			}
 			global.App.DB.Model(&ordersModels.InsightOrderTasks{}).
 				Where("task_id=?", task.TaskID).
