@@ -19,12 +19,16 @@ func (InsightInstanceEnvironments) TableName() string {
 // 工单DB配置
 type InsightInstances struct {
 	*Model
-	InstanceID       uuid.UUID      `gorm:"type:char(36);uniqueIndex:uniq_instance_id" json:"instance_id"`
-	Hostname         string         `gorm:"type:varchar(128);not null;default:'';uniqueIndex:uniq_hostname;comment:主机名" json:"hostname"`
-	Port             int            `gorm:"type:int;not null;default 3306;uniqueIndex:uniq_hostname;comment:端口" json:"port"`
-	User             string         `gorm:"type:varchar(32);not null;default:'';comment:用户名" json:"user"`
-	Password         string         `gorm:"type:varchar(128);not null;default:'';comment:密码" json:"password"`
-	UseType          EnumType       `gorm:"type:ENUM('查询', '工单');default:工单;uniqueIndex:uniq_hostname;comment:用途" json:"use_type"`
+	InstanceID uuid.UUID `gorm:"type:char(36);uniqueIndex:uniq_instance_id" json:"instance_id"`
+	Hostname   string    `gorm:"type:varchar(128);not null;default:'';uniqueIndex:uniq_hostname;comment:主机名" json:"hostname"`
+	Port       int       `gorm:"type:int;not null;default 3306;uniqueIndex:uniq_hostname;comment:端口" json:"port"`
+	User       string    `gorm:"type:varchar(32);not null;default:'';comment:用户名" json:"user"`
+	Password   string    `gorm:"type:varchar(128);not null;default:'';comment:密码" json:"password"`
+	UseType    EnumType  `gorm:"type:ENUM('查询', '工单');default:工单;uniqueIndex:uniq_hostname;comment:用途" json:"use_type"`
+	// DbType 的 gorm tag ENUM 列定义保持三值（MySQL/TiDB/ClickHouse）不变，
+	// Doris/Redis 扩展由 docs/migrations/2026-12-17-dbtype-enum.sql 在发布
+	// 窗口执行（写入顺序要求：迁移脚本 → 新代码）。取值与统一适配层
+	// database.DatabaseType 常量保持一致。
 	DbType           EnumType       `gorm:"type:ENUM('MySQL', 'TiDB', 'ClickHouse');default:MySQL;comment:数据库类型" json:"db_type"`
 	Environment      int            `gorm:"type:int;null;default:null;comment:环境;index" json:"environment"`
 	OrganizationKey  string         `gorm:"type:varchar(256);not null;index:organization_key;comment:搜索路径" json:"organization_key"`

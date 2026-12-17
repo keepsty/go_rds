@@ -112,6 +112,19 @@ const (
 	TaskProgressFailed    models.EnumType = "FAILED"
 )
 
+// DB 类型枚举（InsightOrderRecords.DBType / InsightOrderTasks.DBType 对应的 ENUM）。
+// 取值与统一适配层 database.DatabaseType 常量保持一致；Doris/Redis 为 B8 新增。
+// 注意：gorm tag 中的 ENUM 列定义保持三值不变，扩展由
+// docs/migrations/2026-12-17-dbtype-enum.sql 在发布窗口执行（写入顺序要求：
+// 迁移脚本 → 新代码），此处仅提供常量供业务代码引用。
+const (
+	TypeMySQL      models.EnumType = "MySQL"
+	TypeTiDB       models.EnumType = "TiDB"
+	TypeClickHouse models.EnumType = "ClickHouse"
+	TypeDoris      models.EnumType = "Doris"
+	TypeRedis      models.EnumType = "Redis"
+)
+
 // 工单记录生成的执行任务
 type InsightOrderTasks struct {
 	*models.Model
