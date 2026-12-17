@@ -142,7 +142,8 @@ func executeViaAdapter(
 //   - 未通过且 RiskLevel 为 L3/L4（SEL-003 系统库表/SEL-004 注释混淆与
 //     多语句分片）→ 返回错误终止执行，错误文案含命中规则与 RiskLevel；
 //     调用方审计记录已在 Run 开头创建，照写不回滚；
-//   - ClickHouse 通道直接跳过审核（见函数内注释）；
+//   - ClickHouse 通道跳过完整审核（显式决策，见函数内注释），但保留
+//     SEL-004 纯词法检查（checker.CheckSelectObfuscation），命中即拒绝；
 //   - 审核基础设施异常（checker.Audit 返回 err）：MySQL/TiDB 审核链路完整，
 //     异常即终止执行。
 func runSelectRiskAudit(
@@ -153,11 +154,18 @@ func runSelectRiskAudit(
 	instanceCfg commonModels.InsightInstances,
 	c *gin.Context,
 ) error {
-	// ClickHouse 通道直接跳过：checker 审核引擎依赖 MySQL 协议取 DB 变量
-	// （dao.GetDBVars），对 CH 实例必然失败，若走降级路径会先发起一次注定
-	// 失败的连接（最长阻塞连接超时）再放行，纯浪费。CH 方言审核统一在
-	// C5 收口，当前跳过审核、不发起任何连接。
+	// ClickHouse 通道跳过完整审核（最终结论，C5 收口）：checker 审核引擎依赖
+	// MySQL 协议取 DB 变量（dao.GetDBVars）为结构性依赖，对 CH 实例必然失败；
+	// CH 方言审核规则属后续版本，跳过完整审核是显式决策而非临时豁免。但
+	// SEL-004 注释混淆检测为纯词法检查（不依赖 DBVars/AST/建连，见
+	// checker.CheckSelectObfuscation），对 CH SELECT 同样启用，防止注释混淆
+	// 注入；多语句已在执行链 validateStatementNum 限定为单条（TiDB parser
+	// 解析失败更早拒绝）。豁免记 Info 日志供审计追溯"为什么没审核"。
 	if strings.EqualFold(dbType, dbTypeClickHouse) {
+		if err := checker.CheckSelectObfuscation(originalSQL); err != nil {
+			return err
+		}
+		logSelectAuditExemption(requestID, instanceID, dbType, operator, schema)
 		return nil
 	}
 	plainPassword, err := utils.Decrypt(instanceCfg.Password)
@@ -196,6 +204,25 @@ func runSelectRiskAudit(
 			auditResult.RiskLevel, formatSelectAuditRejections(auditResult))
 	}
 	return nil
+}
+
+// logSelectAuditExemption 记录 das 执行链审核豁免日志（Info 级）：ClickHouse
+// 通道跳过完整 SEL 风险审核时调用，记录 request_id/instance_id/db_type/
+// operator/schema，审计可完整回答"谁/对哪个实例/为什么没审核"。
+// global.App.Log 未初始化时静默跳过（仅测试场景可能发生；生产环境
+// bootstrap.InitializeLog 必然初始化）。
+func logSelectAuditExemption(requestID string, instanceID uuid.UUID, dbType, operator, schema string) {
+	if global.App == nil || global.App.Log == nil {
+		return
+	}
+	global.App.Log.WithFields(logrus.Fields{
+		"request_id":  requestID,
+		"instance_id": instanceID,
+		"db_type":     dbType,
+		"operator":    operator,
+		"schema":      schema,
+		"reason":      "ClickHouse方言审核规则未建（显式决策），SEL-004词法检查已执行",
+	}).Info("SELECT风险审核豁免：ClickHouse通道跳过完整审核")
 }
 
 // auditRuleIDs 拼接命中规则编号列表（日志字段用）。

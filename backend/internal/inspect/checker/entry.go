@@ -2,12 +2,17 @@ package checker
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
+	"runtime/debug"
 
+	"github.com/keepsty/go_rds/internal/global"
 	"github.com/keepsty/go_rds/internal/inspect/controllers"
 
+	"github.com/gin-contrib/requestid"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
 )
 
 // 风险等级常量（plan.md 5.3）。审核引擎规则级别共三级：INFO/WARN（checker/
@@ -24,8 +29,10 @@ const (
 // AuditRequest 统一审核请求
 type AuditRequest struct {
 	// DBType 与 insight_instances.db_type 一致：MySQL/TiDB/ClickHouse。
-	// 本阶段不做方言分发（ClickHouse 是否审核由调用方决定——C5 统一口径），
-	// 该字段当前仅透传记录，不参与审核逻辑。
+	// 本阶段不做方言分发：ClickHouse 是否审核由调用方口径判定（C5 已收口——
+	// 工单侧统一于 orders/services ShouldAudit：CH DML/DDL 豁免；das 侧 CH
+	// 通道仅做 SEL-004 词法检查，跳过完整审核）。该字段当前仅透传记录，
+	// 不参与审核逻辑。
 	DBType string
 
 	SQL string
@@ -72,8 +79,9 @@ type AuditResult struct {
 }
 
 // Audit 统一审核入口：内部构造并调用 SyntaxInspectService.Run()，将现有
-// ReturnData 映射为 AuditResult。本阶段不做方言分发（ClickHouse 现状保持：
-// 由调用方决定是否审核——C5 统一口径）。C2 起 SELECT 语句接入风险检查器
+// ReturnData 映射为 AuditResult。本阶段不做方言分发（ClickHouse 是否审核由
+// 调用方口径判定——C5 已统一于 orders/services ShouldAudit 与 das
+// runSelectRiskAudit，本入口不感知方言）。C2 起 SELECT 语句接入风险检查器
 // （checker/select.go，SEL-001~SEL-004）替代原"不允许审核"短路；其余规则集
 // 与 IsBreak 短路机制保持不变。
 //
@@ -92,13 +100,61 @@ func AuditDetail(ctx context.Context, req AuditRequest) (AuditResult, []ReturnDa
 	return auditWithReturnData(ctx, req)
 }
 
-func auditWithReturnData(ctx context.Context, req AuditRequest) (AuditResult, []ReturnData, error) {
+// auditWithReturnData 统一审核执行的失败关闭收口点：
+//
+//   - 审核引擎 panic：recover 后转为 error 返回（文案含"审核引擎异常"），
+//     调用方（orders 提交链/das 执行链）收到错误即终止/拒绝，不会放行。
+//     原实现无 recover，panic 会穿透到 HTTP 层由 gin recovery 兜底（500），
+//     但对无 HTTP 上下文的调用路径会直接击穿进程；统一入口收口后保证
+//     "审核引擎任何异常都不放行"。recover 同时保留现场：Error 级日志记录
+//     panic 值 + 完整堆栈（debug.Stack）+ request_id，便于事后定位。
+//   - 审核引擎 error（解析失败/取 DB 变量失败/审核参数读取失败等）：
+//     原样返回，由调用方拒绝（失败关闭语义见 checker/check.go Run）。
+func auditWithReturnData(ctx context.Context, req AuditRequest) (result AuditResult, returnData []ReturnData, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			result, returnData, err = AuditResult{}, nil,
+				fmt.Errorf("审核引擎异常（panic，已拒绝放行）: %v", r)
+			// 保留现场：Error 级日志记录 panic 值 + 完整堆栈 + request_id，
+			// 便于事后定位；Log 未初始化（仅测试场景）时静默跳过
+			if global.App != nil && global.App.Log != nil {
+				global.App.Log.WithFields(logrus.Fields{
+					"request_id": requestid.Get(req.context()),
+					"panic":      fmt.Sprint(r),
+					"stack":      string(debug.Stack()),
+				}).Error("审核引擎panic，已拒绝放行")
+			}
+		}
+	}()
 	svc := newSyntaxInspectService(req)
-	returnData, err := svc.Run()
+	returnData, err = svc.Run()
 	if err != nil {
 		return AuditResult{}, nil, err
 	}
 	return mapReturnData(returnData), returnData, nil
+}
+
+// CheckSelectObfuscation 对原始 SQL 执行 SEL-004 注释混淆词法检查（规则见
+// checker/select.go hasObfuscationComment：可执行注释 /*!NNNN、非纯前导位置
+// 的块/行注释、未闭合块注释均视为绕过形态）。纯词法检查，不依赖 DBVars/
+// AST/目标实例连接，可安全用于 ClickHouse 等审核引擎无法建连的方言通道。
+//
+// 放行口径（与 hasObfuscationComment 实际行为一致）：优化器 hint（/*+...*/）
+// 在任何位置均放行——das 重写链与用户正常 hint 使用依赖它；纯前导位置的
+// 块/行注释（语句首 token 之前的连续注释）同样放行。
+//
+// 多语句检测不在此处：das 执行链在调用前已由 TiDB parser 解析并通过
+// validateStatementNum 限定单条语句（SQL 无法解析时更早被拒绝），词法层
+// 无需重复计数。
+//
+// 命中返回 error（文案含 SEL-004 规则编号与 RiskLevel，与 das 拒绝文案格式
+// 一致），通过返回 nil。
+func CheckSelectObfuscation(rawSQL string) error {
+	if hasObfuscationComment(rawSQL) {
+		return fmt.Errorf("SELECT语句未通过风险审核（RiskLevel=%s）: [%s] SELECT语句包含可执行注释或非前导位置的注释（优化器hint /*+...*/ 除外），属于注释混淆绕过形态",
+			RiskLevelL3, RuleIDSelectObfuscation)
+	}
+	return nil
 }
 
 // newSyntaxInspectService 将 AuditRequest 透传为 SyntaxInspectService 对应字段：

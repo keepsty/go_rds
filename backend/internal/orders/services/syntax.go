@@ -83,17 +83,18 @@ func (s *InspectOrderSyntaxService) inspectSQL(instanceCfg commonModels.InsightI
 }
 
 func (s *InspectOrderSyntaxService) Run() (any, error) {
-	// 判断SQL类型是否匹配，DML工单仅允许提交DML语句，DDL工单仅允许提交DDL语句
+	// 语法/语句类型检查（EXPORT 工单保留的唯一检查，CheckSqlType 解析失败
+	// 即拒绝——失败关闭）
 	err := parser.CheckSqlType(s.Content, string(s.SQLType))
 	if err != nil {
 		return nil, err
 	}
-	if s.SQLType == "EXPORT" {
-		// 导出工单仅检查语法是否有效，不审核，CheckSqlType已经判断类型为SELECT了
-		return nil, nil
-	}
-	// clickhouse不审核
-	if s.DBType == "ClickHouse" {
+	// 审核豁免口径统一判定（单一事实源 ShouldAudit，与 commit.go 共用；
+	// 替代原"EXPORT 不审核/ClickHouse 不审核"两处散落分支）。每次豁免记
+	// Info 日志（sql_type/db_type/原因，本链路尚无工单号故不携带），保证
+	// "为什么没审核"审计可追溯。
+	if audit, reason := ShouldAudit(string(s.SQLType), string(s.DBType)); !audit {
+		LogAuditExemption("", s.Username, s.InstanceID, string(s.SQLType), string(s.DBType), reason, ExemptionSourceSyntaxCheck)
 		return nil, nil
 	}
 

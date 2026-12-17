@@ -7,8 +7,13 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/keepsty/go_rds/internal/das/forms"
+	"github.com/keepsty/go_rds/internal/global"
+	"github.com/keepsty/go_rds/pkg/utils"
 
 	commonModels "github.com/keepsty/go_rds/internal/common/models"
 	"github.com/keepsty/go_rds/internal/database"
@@ -215,4 +220,130 @@ func TestToResponseRowsJSONShape(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"columns":["ID","USER"],"data":[{"ID":"1","USER":"das_ro"},{"ID":"2","USER":null}]}`, string(payload))
+}
+
+// ---------- C5：CH 口径收口（SEL-004 词法检查）与失败关闭 ----------
+
+// TestRunSelectRiskAudit_ClickHouse CH 通道口径：跳过完整审核是显式决策
+// （checker 依赖 MySQL 协议 GetDBVars 为结构性依赖），但 SEL-004 纯词法检查
+// 不依赖 DBVars/建连，对 CH SELECT 同样生效——注释混淆一律拒绝，干净 SQL
+// 豁免放行。豁免日志在 global.App.Log 未初始化（测试环境）时静默跳过，
+// 不影响判定。
+func TestRunSelectRiskAudit_ClickHouse(t *testing.T) {
+	cases := []struct {
+		name    string
+		sql     string
+		wantErr bool
+	}{
+		{"干净SELECT", "select 1", false},
+		{"尾分号", "select 1;", false},
+		{"纯前导注释", "/* 说明 */ select 1 from t", false},
+		{"可执行注释", "/*!50001 select 1*/", true},
+		{"中部注释混淆", "select /*x*/ 1", true},
+		{"尾缀注释混淆", "select 1 /*x*/", true},
+		{"未闭合块注释", "select 1 /* 未闭合", true},
+	}
+	for _, c := range cases {
+		err := runSelectRiskAudit(
+			context.Background(), dbTypeClickHouse,
+			c.sql, "db_test", "zhangsan", "req-ch-1",
+			uuid.New(), commonModels.InsightInstances{}, nil,
+		)
+		if c.wantErr && err == nil {
+			t.Errorf("%s: CH 通道注释混淆应拒绝（SEL-004），实际放行", c.name)
+		}
+		if !c.wantErr && err != nil {
+			t.Errorf("%s: CH 通道干净 SQL 应豁免放行，实际拒绝：%v", c.name, err)
+		}
+		if c.wantErr && err != nil && !strings.Contains(err.Error(), "SEL-004") {
+			t.Errorf("%s: 拒绝文案应含 SEL-004 规则编号，实际 %q", c.name, err.Error())
+		}
+	}
+}
+
+// TestRunSelectRiskAudit_ClickHouseExemptionLogged CH 豁免日志：Log 初始化后
+// 豁免路径正常记录（不 panic 即通过）。
+func TestRunSelectRiskAudit_ClickHouseExemptionLogged(t *testing.T) {
+	origLog := global.App.Log
+	global.App.Log = logrus.New()
+	t.Cleanup(func() { global.App.Log = origLog })
+
+	err := runSelectRiskAudit(
+		context.Background(), dbTypeClickHouse,
+		"select 1", "db_test", "zhangsan", "req-ch-2",
+		uuid.New(), commonModels.InsightInstances{}, nil,
+	)
+	require.NoError(t, err, "干净 CH SELECT 应豁免放行")
+}
+
+// TestRunSelectRiskAudit_FailClosed_DecryptError 失败关闭锁定（凭据异常）：
+// 实例密码解密失败必须返回错误终止执行（MySQL/TiDB 通道），不得放行。
+func TestRunSelectRiskAudit_FailClosed_DecryptError(t *testing.T) {
+	err := runSelectRiskAudit(
+		context.Background(), "MySQL",
+		"select * from t where id=1", "db_test", "zhangsan", "req-fc-1",
+		uuid.New(), commonModels.InsightInstances{}, nil,
+	)
+	require.Error(t, err, "解密失败必须拒绝")
+	assert.Contains(t, err.Error(), "解密实例密码失败")
+}
+
+// TestRunSelectRiskAudit_FailClosed_AuditEngineError 失败关闭锁定（审核引擎
+// 异常）：审核引擎内部异常（本测试环境审核参数库未初始化，checker 内部
+// panic，经统一入口 recover 转为 error）必须终止执行，不得放行。密钥配置为
+// 合法 32 字节以通过解密环节、触达审核引擎。
+func TestRunSelectRiskAudit_FailClosed_AuditEngineError(t *testing.T) {
+	origConfig := global.App.Config
+	global.App.Config.App.SECRET_KEY = strings.Repeat("k", 32)
+	t.Cleanup(func() { global.App.Config = origConfig })
+
+	cipher, err := utils.Encrypt("plain-pass")
+	require.NoError(t, err, "测试密文加密应成功")
+
+	err = runSelectRiskAudit(
+		context.Background(), "MySQL",
+		"select * from t where id=1", "db_test", "zhangsan", "req-fc-2",
+		uuid.New(), commonModels.InsightInstances{Password: cipher}, nil,
+	)
+	require.Error(t, err, "审核引擎异常必须拒绝（失败关闭）")
+	assert.Contains(t, err.Error(), "SELECT风险审核执行失败")
+}
+
+// TestValidateStatementSyntax_ParseFailureRejected 失败关闭锁定（das 执行链
+// 第一道门）：validateStatementSyntax 解析失败必须返回错误拒绝执行（Run 在
+// 此处即终止，后续重写/权限/审核/执行均不会发生）。直调服务方法，不依赖
+// DB/实例连接；干净 SQL 对照放行（err=nil）。ClickHouse 服务的同名方法为
+// 同一逻辑的复制实现，一并锁定。
+func TestValidateStatementSyntax_ParseFailureRejected(t *testing.T) {
+	cases := []struct {
+		name string
+		sql  string
+	}{
+		{"语法残缺", "select from where"},
+		{"不完整语句", "alter table"},
+		{"空语句体", "insert"},
+	}
+	for _, c := range cases {
+		mysqlSvc := &ExecuteMySQLQueryService{
+			ExecuteMySQLQueryForm: &forms.ExecuteMySQLQueryForm{SQLText: c.sql},
+		}
+		_, err := mysqlSvc.validateStatementSyntax()
+		if err == nil {
+			t.Errorf("MySQL %s: 解析失败必须拒绝（失败关闭），实际放行", c.name)
+		}
+		chSvc := &ExecuteClickHouseQueryService{
+			ExecuteClickHouseQueryForm: &forms.ExecuteClickHouseQueryForm{SQLText: c.sql},
+		}
+		_, err = chSvc.validateStatementSyntax()
+		if err == nil {
+			t.Errorf("ClickHouse %s: 解析失败必须拒绝（失败关闭），实际放行", c.name)
+		}
+	}
+
+	// 对照：干净 SQL 解析通过，不返回错误（1 条语句）
+	mysqlSvc := &ExecuteMySQLQueryService{
+		ExecuteMySQLQueryForm: &forms.ExecuteMySQLQueryForm{SQLText: "select 1"},
+	}
+	_, err := mysqlSvc.validateStatementSyntax()
+	assert.NoError(t, err, "干净 SQL 应解析通过")
 }

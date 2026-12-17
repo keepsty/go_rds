@@ -1,6 +1,8 @@
 package checker
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"github.com/keepsty/go_rds/internal/inspect/controllers"
@@ -309,5 +311,100 @@ func TestMapReturnData_MixedWithError(t *testing.T) {
 	}
 	if result.RiskLevel != RiskLevelL3 {
 		t.Errorf("期望 RiskLevel=%s（取最高），实际 %s", RiskLevelL3, result.RiskLevel)
+	}
+}
+
+// ---------- C5 失败关闭与 CH 词法检查 ----------
+
+// TestSyntaxInspectServiceParser_ParseFailureRejected 失败关闭锁定：SQL 解析
+// 失败时 SyntaxInspectService.parser() 必须返回错误（check.go Run 收到错误
+// 即终止审核，调用方拒绝提交/执行，不放行）。parser() 不依赖 DB，可直测。
+func TestSyntaxInspectServiceParser_ParseFailureRejected(t *testing.T) {
+	cases := []struct {
+		name string
+		sql  string
+	}{
+		{"语法错误", "select from where"},
+		{"不完整语句", "alter table"},
+		{"二进制垃圾", "\x00\x01\x02 select"},
+	}
+	for _, c := range cases {
+		svc := &SyntaxInspectService{SqlText: c.sql}
+		err := svc.parser()
+		if err == nil {
+			t.Errorf("%s: 解析失败必须返回错误（失败关闭），实际 nil", c.name)
+			continue
+		}
+		if !strings.Contains(err.Error(), "sql解析错误") {
+			t.Errorf("%s: 错误文案应含“sql解析错误”，实际 %q", c.name, err.Error())
+		}
+	}
+}
+
+// TestAuditWithReturnData_PanicRecovered 失败关闭锁定：审核引擎内部 panic
+// 时统一入口必须 recover 并转为 error 返回（调用方收到错误即拒绝），不允许
+// panic 穿透导致未定义状态。本测试在 global.App.Config/DB 未初始化的环境下
+// 调用 Audit——引擎读取审核参数时必然 panic（nil gorm.DB 解引用），若 recover
+// 缺失本测试进程会直接崩溃。
+func TestAuditWithReturnData_PanicRecovered(t *testing.T) {
+	result, returnData, err := auditWithReturnData(context.Background(), AuditRequest{
+		DBType: "MySQL",
+		SQL:    "ALTER TABLE t1 ADD COLUMN c1 int",
+	})
+	if err == nil {
+		t.Fatalf("审核引擎异常必须返回错误（失败关闭），实际 nil")
+	}
+	if !strings.Contains(err.Error(), "审核引擎异常") {
+		t.Errorf("错误文案应含“审核引擎异常”，实际 %q", err.Error())
+	}
+	if result.Pass {
+		t.Errorf("审核引擎异常时 AuditResult 应为零值（Pass=false），实际 Pass=true")
+	}
+	if returnData != nil {
+		t.Errorf("审核引擎异常时不应返回 ReturnData，实际 %+v", returnData)
+	}
+}
+
+// TestCheckSelectObfuscation SEL-004 纯词法检查（CH 通道启用）：纯前导注释
+// 放行；可执行注释/语句中部与尾部注释/未闭合块注释一律拒绝（错误文案含
+// SEL-004 编号与 RiskLevel）。不依赖 DBVars/AST/建连。
+func TestCheckSelectObfuscation(t *testing.T) {
+	cases := []struct {
+		name string
+		sql  string
+		want bool // true=应拒绝
+	}{
+		{"干净SELECT", "select 1", false},
+		{"尾分号", "select 1;", false},
+		{"纯前导块注释", "/* 说明 */ select 1", false},
+		{"纯前导行注释", "-- 说明\nselect 1", false},
+		{"纯前导#注释", "# 说明\nselect 1", false},
+		{"字符串内注释样文本", "select '*not a comment*' from t", false},
+		{"语句中部优化器hint放行", "select /*+ max_execution_time(1000) */ 1", false},
+		{"语句尾部优化器hint放行", "select 1 /*+ hint */", false},
+		{"可执行注释", "/*!50001 select 1*/", true},
+		{"中部块注释", "select /*x*/ 1", true},
+		{"尾缀块注释", "select 1 /*x*/", true},
+		{"尾缀行注释", "select 1; -- x", true},
+		{"未闭合块注释", "select 1 /* 未闭合", true},
+	}
+	for _, c := range cases {
+		err := CheckSelectObfuscation(c.sql)
+		if c.want {
+			if err == nil {
+				t.Errorf("%s: 应拒绝（SEL-004 命中），实际放行", c.name)
+				continue
+			}
+			if !strings.Contains(err.Error(), RuleIDSelectObfuscation) {
+				t.Errorf("%s: 错误文案应含规则编号 %s，实际 %q", c.name, RuleIDSelectObfuscation, err.Error())
+			}
+			if !strings.Contains(err.Error(), RiskLevelL3) {
+				t.Errorf("%s: 错误文案应含 RiskLevel %s，实际 %q", c.name, RiskLevelL3, err.Error())
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: 应放行，实际拒绝：%v", c.name, err)
+		}
 	}
 }

@@ -234,8 +234,17 @@ func (s *CreateOrderService) inspectSQL(instanceCfg commonModels.InsightInstance
 
 // hasSelectStatement 检测 SQL 内容是否包含 SELECT 族语句（SELECT/UNION）。
 // 解析与类型口径复用 pkg/parser（与 CheckSqlType 的 EXPORT 分类一致：
-// SelectStmt/SetOprStmt 均视为 SELECT 族）；解析失败返回 false，交由
-// 后续审核链路处理。
+// SelectStmt/SetOprStmt 均视为 SELECT 族）。
+//
+// 失败关闭结论（C5 审计）：解析失败返回 false（放行至审核链路）不构成绕过
+// ——提交链为多层纵深防御，解析失败在更早环节已被拒绝：
+//  1. Run() 入口 parser.CheckSqlType/CheckMaxAllowedSQLNums 先行解析，解析
+//     失败直接返回错误拒绝提交，根本到不了本函数；
+//  2. 即使到不了 CheckSqlType（理论上不可达），false 后走 checker.Audit，
+//     审核引擎 SyntaxInspectService.parser() 再次解析，失败同样返回错误
+//     拒绝（checker/check.go parser()，失败关闭）。
+//
+// 故"解析失败返回 false"的实际语义是交给后续必然拒绝的审核链路，不会放行。
 func hasSelectStatement(sqltext string) bool {
 	stmts, err := parser.NewParse(sqltext, "", "")
 	if err != nil {
@@ -316,9 +325,17 @@ func (s *CreateOrderService) Run() error {
 		Where("instance_id=?", s.InstanceID).
 		First(&config)
 
-	// 检查DDL/DML工单语法检查是否通过
-	// 不对EXPORT工单进行语法检查，CheckSqlType已经要求EXPORT工单只能为SELECT语句
-	if s.SQLType != "EXPORT" {
+	// 生成工单ID（提前至审核豁免判定之前：豁免审计日志需携带工单号以便
+	// 追溯；uuid 生成无副作用，后续建单沿用同一 ID）
+	orderID := uuid.New()
+	// 审核豁免口径统一判定（单一事实源 ShouldAudit，与 syntax.go 共用；
+	// 替代原"EXPORT 不审核"散落分支，ClickHouse DML/DDL 同口径豁免并记
+	// Info 豁免日志）。豁免前 CheckSqlType/CheckMaxAllowedSQLNums 已完成
+	// 语法与语句类型检查（解析失败即拒绝——失败关闭）。
+	if audit, reason := ShouldAudit(string(s.SQLType), string(s.DBType)); !audit {
+		LogAuditExemption(orderID.String(), s.Username, s.InstanceID, string(s.SQLType), string(s.DBType), reason, ExemptionSourceOrderCommit)
+	} else {
+		// 检查DDL/DML工单语法检查是否通过（MySQL/TiDB）
 		auditResult, err := s.inspectSQL(config)
 		if err != nil {
 			return err
@@ -340,8 +357,6 @@ func (s *CreateOrderService) Run() error {
 		return err
 	}
 	cc := datatypes.JSON(ccData)
-	// 生成工单ID
-	orderID := uuid.New()
 	// 获取工单环境名称
 	var env commonModels.InsightInstanceEnvironments
 	global.App.DB.Table("`insight_instance_environments` a").
