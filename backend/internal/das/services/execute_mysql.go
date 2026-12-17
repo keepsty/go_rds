@@ -154,6 +154,8 @@ func (s *ExecuteMySQLQueryService) Run() (ResponseData, error) {
 	if err != nil {
 		return responseData, err
 	}
+	// 保留用户提交的原始 SQL 供 SELECT 风险审核（下方重写会覆盖 s.SQLText）
+	originalSQLText := s.SQLText
 	// 重写SQL，增加hint和重写limit
 	rewrite := parser.Rewrite{Stmt: singleStmt, RequestID: requestid.Get(s.C), DbType: DbType}
 	SQLText := rewrite.Run()
@@ -163,10 +165,23 @@ func (s *ExecuteMySQLQueryService) Run() (ResponseData, error) {
 	global.App.DB.Model(&models.InsightDASRecords{}).
 		Where("request_id=? and username=?", requestid.Get(s.C), s.Username).
 		Update("RewriteSqltext", SQLText)
+	ctx := s.C.Request.Context()
+	// SELECT 风险审核（C2）：SQL 重写后、执行前调用统一审核入口
+	// checker.Audit（经 runSelectRiskAudit），拒绝条件与降级语义见
+	// adapter_registry.go。语句类型判定复用 das parser StatementType，
+	// 触发集合 {SELECT, UNION}（UNION 属 SELECT 族，同样做 SEL 风险检查，
+	// 种子数据默认启用 UNION；ExplainSelect 暂不含——explain 不返回数据行，
+	// 风险低）。
+	st := parser.StatementType{}
+	statementType := st.Extract(singleStmt)
+	if statementType == "SELECT" || statementType == "UNION" {
+		if err := runSelectRiskAudit(ctx, DbType, originalSQLText, s.Schema, s.Username, requestid.Get(s.C), uuid, instanceCfg, s.C); err != nil {
+			return responseData, err
+		}
+	}
 	// 调用mysql和tidb执行接口：Wave 3（B7）切换为统一适配层——审计记录、
 	// 类型校验、parser 解析、语句白名单、库表权限与 SQL 重写逻辑均保持不变，
 	// 仅替换执行通道；SessionParams 透传原 dao.DB.Params 的相同参数（表单 params）
-	ctx := s.C.Request.Context()
 	columns, data, duration, err := CalculateDuration(instanceCfg, func(cfg commonModels.InsightInstances) (*[]string, *[]map[string]interface{}, error) {
 		return executeViaAdapter(ctx, DbType, cfg, s.Schema, s.SQLText, requestid.Get(s.C), s.Params)
 	})

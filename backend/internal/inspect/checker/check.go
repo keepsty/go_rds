@@ -210,11 +210,12 @@ func (s *SyntaxInspectService) Run() (returnData []ReturnData, err error) {
 		// 存储指纹ID
 		kv.Put(fingerId, true)
 		switch stmt.(type) {
-		case *ast.SelectStmt:
-			// select语句不允许审核
-			var data ReturnData = ReturnData{FingerId: fingerId, Query: stmt.Text(), Type: "DML"}
-			data.Summary = append(data.Summary, controllers.SummaryItem{Level: LevelWarn, Message: "发现SELECT语句，请删除SELECT语句后重新审核"})
-			returnData = append(returnData, data)
+		case *ast.SelectStmt, *ast.SetOprStmt:
+			// SELECT/UNION 风险审核（C2）：接入 SELECT 风险检查器（select.go，
+			// 规则 SEL-001~SEL-004），替代原"SELECT语句不允许审核"短路。
+			// UNION 属 SELECT 族（原 default 分支按未识别语句拒绝，C2 起由
+			// select 检查器按 SEL 规则处理）
+			returnData = append(returnData, st.SelectStmt(stmt, fingerId))
 		case *ast.CreateTableStmt:
 			returnData = append(returnData, st.CreateTableStmt(stmt, kv, fingerId))
 		case *ast.CreateViewStmt:

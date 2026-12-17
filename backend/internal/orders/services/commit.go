@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
+	"github.com/pingcap/tidb/pkg/parser/ast"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -195,24 +197,57 @@ func (s *CreateOrderService) generateApprovalRecords(tx *gorm.DB, orderID uuid.U
 	return claimUsersJSON, nil
 }
 
-// 审核SQL
-func (s *CreateOrderService) inspectSQL(instanceCfg commonModels.InsightInstances) ([]checker.ReturnData, error) {
+// 审核SQL：通过统一审核入口 checker.Audit 执行，拒绝判断基于 AuditResult.Pass
+func (s *CreateOrderService) inspectSQL(instanceCfg commonModels.InsightInstances) (checker.AuditResult, error) {
+	// SELECT 族语句保持原拒绝语义（质量审查裁定）：C2 仅在 das 工作台放开
+	// SELECT 风险审核，工单路径（DDL/DML）SELECT 仍不允许，文案与原
+	// check.go 全局拒绝分支一致。正常情况下 CheckSqlType 已拦截 SELECT 混入
+	// DML/DDL 工单（分类为 EXPORT），此处为纵深防御兜底（UNION 同口径）。
+	if hasSelectStatement(s.Content) {
+		return checker.AuditResult{
+			Hits: []checker.RuleHit{{
+				Level:  checker.LevelWarn,
+				Object: s.Content,
+				Reason: "发现SELECT语句，请删除SELECT语句后重新审核",
+			}},
+			RiskLevel: checker.RiskLevelL2,
+			Pass:      false,
+		}, nil
+	}
 	plainPassword, err := utils.Decrypt(instanceCfg.Password)
 	if err != nil {
-		return nil, err
+		return checker.AuditResult{}, err
 	}
-	inspect := checker.SyntaxInspectService{
-		C:          s.C,
+	return checker.Audit(context.Background(), checker.AuditRequest{
+		DBType:     string(s.DBType),
+		SQL:        s.Content,
+		Schema:     s.Schema,
+		Operator:   s.Username,
 		InstanceID: instanceCfg.InstanceID,
 		DbUser:     instanceCfg.User,
 		DbPassword: plainPassword,
 		DbHost:     instanceCfg.Hostname,
 		DbPort:     instanceCfg.Port,
-		DBSchema:   s.Schema,
-		Username:   s.Username,
-		SqlText:    s.Content,
+		C:          s.C,
+	})
+}
+
+// hasSelectStatement 检测 SQL 内容是否包含 SELECT 族语句（SELECT/UNION）。
+// 解析与类型口径复用 pkg/parser（与 CheckSqlType 的 EXPORT 分类一致：
+// SelectStmt/SetOprStmt 均视为 SELECT 族）；解析失败返回 false，交由
+// 后续审核链路处理。
+func hasSelectStatement(sqltext string) bool {
+	stmts, err := parser.NewParse(sqltext, "", "")
+	if err != nil {
+		return false
 	}
-	return inspect.Run()
+	for _, stmt := range stmts {
+		switch stmt.(type) {
+		case *ast.SelectStmt, *ast.SetOprStmt:
+			return true
+		}
+	}
+	return false
 }
 
 // 获取用户组织，没有返回空值
@@ -284,27 +319,13 @@ func (s *CreateOrderService) Run() error {
 	// 检查DDL/DML工单语法检查是否通过
 	// 不对EXPORT工单进行语法检查，CheckSqlType已经要求EXPORT工单只能为SELECT语句
 	if s.SQLType != "EXPORT" {
-		returnData, err := s.inspectSQL(config)
+		auditResult, err := s.inspectSQL(config)
 		if err != nil {
 			return err
 		}
 
-		// 检查语法检查是否通过
-		// status: 0表示语法检查通过，1表示语法检查不通过
-		status := 0
-		for _, row := range returnData {
-			for _, sum := range row.Summary {
-				if sum.Level != "INFO" {
-					status = 1
-					break
-				}
-			}
-			if status == 1 {
-				break
-			}
-		}
-
-		if status == 1 {
+		// 存在非 INFO 命中即不通过（AuditResult.Pass 与原 status 判定等价）
+		if !auditResult.Pass {
 			return fmt.Errorf("SQL语法检查不通过，请先执行【语法检查】")
 		}
 	}

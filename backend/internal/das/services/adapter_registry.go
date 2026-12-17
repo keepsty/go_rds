@@ -7,13 +7,18 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
 
 	commonModels "github.com/keepsty/go_rds/internal/common/models"
 	"github.com/keepsty/go_rds/internal/database"
 	"github.com/keepsty/go_rds/internal/database/clickhouse"
 	"github.com/keepsty/go_rds/internal/database/doris"
 	"github.com/keepsty/go_rds/internal/database/tidb"
+	"github.com/keepsty/go_rds/internal/global"
+	"github.com/keepsty/go_rds/internal/inspect/checker"
 	"github.com/keepsty/go_rds/pkg/utils"
+
+	"github.com/gin-gonic/gin"
 )
 
 // dasRegistry 本模块专用 Registry；包内懒初始化（sync.Once），不依赖 bootstrap/app 注册。
@@ -40,10 +45,14 @@ func getRegistry() *database.Registry {
 // hint/limit 重写（parser.Rewrite）尚未在 Doris 上验证，故在此显式钉住白名单。
 // Doris das 端点落地（含重写链验证）时移除本白名单限制。
 var dasSupportedSQLTypes = map[string]struct{}{
-	"MySQL":      {},
-	"TiDB":       {},
-	"ClickHouse": {},
+	"MySQL":          {},
+	"TiDB":           {},
+	dbTypeClickHouse: {},
 }
+
+// dbTypeClickHouse insight_instances.db_type 的 ClickHouse 取值常量
+// （替代散落的硬编码字符串）。
+const dbTypeClickHouse = "ClickHouse"
 
 // sqlAdapterFor 返回指定 db_type 的 SQL 适配器，并校验 CapSQLQuery 能力。
 // db_type 取自 insight_instances.db_type（ENUM），取值与 database.DatabaseType
@@ -116,6 +125,95 @@ func executeViaAdapter(
 	}
 	columns, rows := toResponseRows(res)
 	return columns, rows, nil
+}
+
+// runSelectRiskAudit 对 SELECT/UNION 语句执行风险审核（C2，见
+// checker/select.go 规则 SEL-001~SEL-004）。调用点位于执行链 SQL 重写之后、
+// 执行之前。
+//
+// 审核对象为用户提交的原始 SQL：重写 SQL 经 RestoreSQL 还原 AST 时会剥离
+// 用户注释（SEL-004 注释混淆检测必须基于原始文本），而 AST 语义规则
+// （SEL-001~SEL-003）对两者等价。审核凭据取自实例配置并即时解密。
+//
+// 拒绝语义：
+//   - 审核通过（Pass=true）→ 放行；
+//   - 未通过且 RiskLevel=L2（WARN 提示，SEL-001 全表扫描/SEL-002 跨库访问
+//     均映射 L2）→ 放行，保持授权内可执行语义（记 Warn 日志供审计追溯）；
+//   - 未通过且 RiskLevel 为 L3/L4（SEL-003 系统库表/SEL-004 注释混淆与
+//     多语句分片）→ 返回错误终止执行，错误文案含命中规则与 RiskLevel；
+//     调用方审计记录已在 Run 开头创建，照写不回滚；
+//   - ClickHouse 通道直接跳过审核（见函数内注释）；
+//   - 审核基础设施异常（checker.Audit 返回 err）：MySQL/TiDB 审核链路完整，
+//     异常即终止执行。
+func runSelectRiskAudit(
+	ctx context.Context,
+	dbType string,
+	originalSQL, schema, operator, requestID string,
+	instanceID uuid.UUID,
+	instanceCfg commonModels.InsightInstances,
+	c *gin.Context,
+) error {
+	// ClickHouse 通道直接跳过：checker 审核引擎依赖 MySQL 协议取 DB 变量
+	// （dao.GetDBVars），对 CH 实例必然失败，若走降级路径会先发起一次注定
+	// 失败的连接（最长阻塞连接超时）再放行，纯浪费。CH 方言审核统一在
+	// C5 收口，当前跳过审核、不发起任何连接。
+	if strings.EqualFold(dbType, dbTypeClickHouse) {
+		return nil
+	}
+	plainPassword, err := utils.Decrypt(instanceCfg.Password)
+	if err != nil {
+		return fmt.Errorf("SELECT风险审核解密实例密码失败: %s", err.Error())
+	}
+	auditResult, err := checker.Audit(ctx, checker.AuditRequest{
+		DBType:     dbType,
+		SQL:        originalSQL,
+		Schema:     schema,
+		Operator:   operator,
+		RequestID:  requestID,
+		InstanceID: instanceID,
+		DbUser:     instanceCfg.User,
+		DbPassword: plainPassword,
+		DbHost:     instanceCfg.Hostname,
+		DbPort:     instanceCfg.Port,
+		C:          c,
+	})
+	if err != nil {
+		return fmt.Errorf("SELECT风险审核执行失败: %s", err.Error())
+	}
+	if !auditResult.Pass {
+		if auditResult.RiskLevel == checker.RiskLevelL2 {
+			// L2 提示放行：记审计日志（规则编号 + 实例标识）供追溯
+			global.App.Log.WithFields(logrus.Fields{
+				"request_id":  requestID,
+				"instance_id": instanceID,
+				"schema":      schema,
+				"risk_level":  auditResult.RiskLevel,
+				"rule_ids":    auditRuleIDs(auditResult),
+			}).Warn("SELECT风险审核命中L2提示，按授权内可执行语义放行")
+			return nil
+		}
+		return fmt.Errorf("SELECT语句未通过风险审核（RiskLevel=%s）: %s",
+			auditResult.RiskLevel, formatSelectAuditRejections(auditResult))
+	}
+	return nil
+}
+
+// auditRuleIDs 拼接命中规则编号列表（日志字段用）。
+func auditRuleIDs(result checker.AuditResult) string {
+	ids := make([]string, 0, len(result.Hits))
+	for _, hit := range result.Hits {
+		ids = append(ids, hit.RuleID)
+	}
+	return strings.Join(ids, ",")
+}
+
+// formatSelectAuditRejections 拼接未通过命中的规则编号与原因（错误文案）。
+func formatSelectAuditRejections(result checker.AuditResult) string {
+	parts := make([]string, 0, len(result.Hits))
+	for _, hit := range result.Hits {
+		parts = append(parts, fmt.Sprintf("[%s] %s", hit.RuleID, hit.Reason))
+	}
+	return strings.Join(parts, "；")
 }
 
 // toResponseRows 将适配层 QueryResult 转换为 das 历史响应格式：
