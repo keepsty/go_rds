@@ -1,0 +1,29 @@
+# GoRDS 慢查询采集器（cmd/collector）示例配置
+# 启动：collector -config collector.yaml
+app:
+  # 平台 app.secret_key（必须恰好 32 字符）：实例密码以 utils.Encrypt 加密
+  # 存储，采集器解密（utils.Decrypt）依赖该密钥，必须与平台 config.yaml
+  # 的 app.secret_key 完全一致。
+  secret_key: "please-set-32-chars-secret-key!!"
+
+platform_db:            # 平台库（读 insight_instances 实例清单）
+  host: 127.0.0.1
+  port: 3306
+  database: go_rds
+  username: root
+  password: "123123"
+
+storage_dsn: "root:123123@tcp(127.0.0.1:3306)/go_rds_slowquery?charset=utf8mb4"  # store.Open 用（parseTime 由 Open 强制）
+redis_addr: "127.0.0.1:6379"   # 分布式锁；留空则跳过互斥（单实例部署）
+redis_db: 0
+lock_key: "gorods:collector:lock"
+lock_ttl_seconds: 600          # 必须大于 interval_seconds（锁覆盖整个轮询周期）；单轮实际采集时长也应显著小于该值（超时后其他实例可抢锁并发双跑，幂等键兜底不重复入库，但会重复拉取）
+interval_seconds: 300          # 采集轮询间隔
+lookback_minutes: 10           # 首采回看窗口（传给采集器的初始游标约束；MySQL 采集器内置 10 分钟窗口）
+batch_limit: 200               # 每 Fetch 行数上限
+max_sql_len: 16384
+instances: []                  # 可选：显式指定实例 ID（如 [{id: 1}, {id: 2}]），空 = 全部受支持实例
+log_level: "info"
+
+# 注意：per-instance 慢查询阈值覆盖暂不支持——阈值当前为采集器包内常量
+# （Collector.Fetch 契约无阈值参数），per-instance 覆盖属后续演进。
