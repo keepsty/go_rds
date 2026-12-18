@@ -30,23 +30,23 @@ const DefaultMaxSQLLen = 16 * 1024
 //     源端无时间信息时采集器应自行决定跳过该行或使用可回溯的替代时间，
 //     不得统一写成 0（否则同指纹同秒的记录会被唯一键误合并）。
 type SlowQuery struct {
-	ID           uint64    `gorm:"primaryKey;autoIncrement"`
-	InstanceID   uint      `gorm:"uniqueIndex:idx_uniq,priority:1;type:int unsigned;not null;comment:平台实例ID"`
-	DBType       string    `gorm:"size:16;index;comment:MySQL/TiDB/ClickHouse/Doris/Redis"`
-	DBName       string    `gorm:"size:64;default:'';comment:库名，缺失留空"`
-	Fingerprint  string    `gorm:"size:255;uniqueIndex:idx_uniq,priority:2;index:idx_fp;comment:SQL指纹"`
-	SQLText      string    `gorm:"type:text;comment:SQL原文（超长截断）"`
-	UserHost     string    `gorm:"size:128;default:'';comment:用户@来源，缺失留空"`
-	DurationUS   uint64    `gorm:"default:0;comment:耗时微秒"`
-	ScanRows     uint64    `gorm:"default:0;comment:扫描行数，缺失为0"`
-	ReturnRows   uint64    `gorm:"default:0;comment:返回行数，缺失为0"`
-	ErrMsg       string    `gorm:"size:255;default:'';comment:错误信息"`
-	QueryStartTS time.Time `gorm:"index;comment:查询开始时间"`
-	FirstSeenTS  int64     `gorm:"uniqueIndex:idx_uniq,priority:3;comment:首次采集到的秒级时间戳（幂等键）"`
-	Source       string    `gorm:"size:32;default:'';comment:采集来源表/接口"`
-	SourceID     string    `gorm:"size:64;default:'';comment:源端记录ID"`
-	CollectBatch string    `gorm:"size:32;index;comment:采集批次"`
-	CreatedAt    time.Time
+	ID           uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
+	InstanceID   uint      `gorm:"uniqueIndex:idx_uniq,priority:1;type:int unsigned;not null;comment:平台实例ID" json:"instance_id"`
+	DBType       string    `gorm:"size:16;index;comment:MySQL/TiDB/ClickHouse/Doris/Redis" json:"db_type"`
+	DBName       string    `gorm:"size:64;default:'';comment:库名，缺失留空" json:"db_name"`
+	Fingerprint  string    `gorm:"size:255;uniqueIndex:idx_uniq,priority:2;index:idx_fp;comment:SQL指纹" json:"fingerprint"`
+	SQLText      string    `gorm:"type:text;comment:SQL原文（超长截断）" json:"sql_text"`
+	UserHost     string    `gorm:"size:128;default:'';comment:用户@来源，缺失留空" json:"user_host"`
+	DurationUS   uint64    `gorm:"default:0;comment:耗时微秒" json:"duration_us"`
+	ScanRows     uint64    `gorm:"default:0;comment:扫描行数，缺失为0" json:"scan_rows"`
+	ReturnRows   uint64    `gorm:"default:0;comment:返回行数，缺失为0" json:"return_rows"`
+	ErrMsg       string    `gorm:"size:255;default:'';comment:错误信息" json:"err_msg"`
+	QueryStartTS time.Time `gorm:"index;comment:查询开始时间" json:"query_start_ts"`
+	FirstSeenTS  int64     `gorm:"uniqueIndex:idx_uniq,priority:3;comment:首次采集到的秒级时间戳（幂等键）" json:"first_seen_ts"`
+	Source       string    `gorm:"size:32;default:'';comment:采集来源表/接口" json:"source"`
+	SourceID     string    `gorm:"size:64;default:'';comment:源端记录ID" json:"source_id"`
+	CollectBatch string    `gorm:"size:32;index;comment:采集批次" json:"collect_batch"`
+	CreatedAt    time.Time `json:"created_at"`
 }
 
 // TableName 表名。

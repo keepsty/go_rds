@@ -55,3 +55,7 @@ ghost:
             "--concurrent-rowcount=false",
             "--chunk-size=800",
         ]
+
+# 慢查询配置（存储库 host/port/凭据复用主 database 配置段）
+slowquery:
+    storage_database: "go_rds_slowquery" # 慢查询独立存储库名

@@ -64,3 +64,9 @@ www/README.md
 logs/
 media/
 .worktrees/
+
+.agents
+.claude
+.reasonix
+# Local config (contains credentials)
+backend/config.local.yaml

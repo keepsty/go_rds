@@ -82,22 +82,12 @@ type ProxySQL struct {
 	MhaPassword        string `mapstructure:"mha_password" json:"mha_password" yaml:"mha_password"`
 }
 
-// Salt 配置
-type Salt struct {
-	URL      string `mapstructure:"url" json:"url" yaml:"url"`
-	User     string `mapstructure:"user" json:"user" yaml:"user"`
-	Password string `mapstructure:"password" json:"password" yaml:"password"`
-	Timeout  uint64 `mapstructure:"timeout" json:"timeout" yaml:"timeout"`
-	BaseDir  string `mapstructure:"basedir" json:"basedir" yaml:"basedir"`
+// SlowQuery 慢查询模块配置
+type SlowQuery struct {
+	// StorageDatabase 慢查询独立存储库名；host/port/凭据复用主 database 配置段
+	StorageDatabase string `mapstructure:"storage_database" json:"storage_database" yaml:"storage_database"`
 }
 
-// SFTP 配置
-type Sftp struct {
-	User     string `mapstructure:"user" json:"user" yaml:"user"`
-	Password string `mapstructure:"password" json:"password" yaml:"password"`
-	Hostname string `mapstructure:"hostname" json:"hostname" yaml:"hostname"`
-	Port     int    `mapstructure:"port" json:"port" yaml:"port"`
-}
 // Kafka 配置
 type Kafka struct {
 	Brokers []string `mapstructure:"brokers" json:"brokers" yaml:"brokers"`
@@ -105,18 +95,16 @@ type Kafka struct {
 	LogDir  string   `mapstructure:"log_dir" json:"log_dir" yaml:"log_dir"`
 }
 
-
 type Configuration struct {
-	App      App      `mapstructure:"app" json:"app" yaml:"app"`
-	Crontab  Crontab  `mapstructure:"crontab" json:"crontab" yaml:"crontab"`
-	Log      Log      `mapstructure:"log" json:"log" yaml:"log"`
-	Database Database `mapstructure:"database" json:"database" yaml:"database"`
-	Redis    Redis    `mapstructure:"redis" json:"redis" yaml:"redis"`
-	Das      Das      `mapstructure:"das" json:"das" yaml:"das"`
-	Ghost    Ghost    `mapstructure:"ghost" json:"ghost" yaml:"ghost"`
-	Notify   Notify   `mapstructure:"-" json:"notify" yaml:"-"`
-	ProxySQL ProxySQL `mapstructure:"proxysql" json:"proxysql" yaml:"proxysql"`
-	Salt     Salt     `mapstructure:"salt" json:"salt" yaml:"salt"`
-	Sftp     Sftp     `mapstructure:"sftp" json:"sftp" yaml:"sftp"`
-	Kafka    Kafka    `mapstructure:"kafka" json:"kafka" yaml:"kafka"`
+	App       App       `mapstructure:"app" json:"app" yaml:"app"`
+	Crontab   Crontab   `mapstructure:"crontab" json:"crontab" yaml:"crontab"`
+	Log       Log       `mapstructure:"log" json:"log" yaml:"log"`
+	Database  Database  `mapstructure:"database" json:"database" yaml:"database"`
+	Redis     Redis     `mapstructure:"redis" json:"redis" yaml:"redis"`
+	Das       Das       `mapstructure:"das" json:"das" yaml:"das"`
+	Ghost     Ghost     `mapstructure:"ghost" json:"ghost" yaml:"ghost"`
+	Notify    Notify    `mapstructure:"-" json:"notify" yaml:"-"`
+	ProxySQL  ProxySQL  `mapstructure:"proxysql" json:"proxysql" yaml:"proxysql"`
+	Kafka     Kafka     `mapstructure:"kafka" json:"kafka" yaml:"kafka"`
+	SlowQuery SlowQuery `mapstructure:"slowquery" json:"slowquery" yaml:"slowquery"`
 }
