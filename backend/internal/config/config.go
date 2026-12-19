@@ -82,10 +82,32 @@ type ProxySQL struct {
 	MhaPassword        string `mapstructure:"mha_password" json:"mha_password" yaml:"mha_password"`
 }
 
+// SlowQueryClickHouse 慢查询 v2 链路的 ClickHouse 只读访问配置
+// （clicktail 采集链路，gorods_slowquery 库；本服务仅 SELECT，不建表不写入）。
+type SlowQueryClickHouse struct {
+	// Host ClickHouse 服务器地址
+	Host string `mapstructure:"host" json:"host" yaml:"host"`
+	// Port 端口：clickhouse-go/v2 native 协议固定走 9000（区别于 HTTP 8123）
+	Port int `mapstructure:"port" json:"port" yaml:"port"`
+	// Database 库名（clicktail 采集目标库）
+	Database string `mapstructure:"database" json:"database" yaml:"database"`
+	// Username 认证用户名
+	Username string `mapstructure:"username" json:"username" yaml:"username"`
+	// Password 认证密码
+	Password string `mapstructure:"password" json:"password" yaml:"password"`
+	// TimeoutSeconds 建连与查询统一超时秒数：clickstore 建连超时（<=0 取
+	// 默认 5s）；v2 检索查询超时（<=0 取默认 30s，见 api/v2_services.go
+	// defaultQueryTimeoutSeconds——FINAL 大聚合的量级评估见该处注释）
+	TimeoutSeconds int `mapstructure:"timeout_seconds" json:"timeout_seconds" yaml:"timeout_seconds"`
+}
+
 // SlowQuery 慢查询模块配置
 type SlowQuery struct {
 	// StorageDatabase 慢查询独立存储库名；host/port/凭据复用主 database 配置段
 	StorageDatabase string `mapstructure:"storage_database" json:"storage_database" yaml:"storage_database"`
+	// ClickHouse 慢查询 v2 链路（clicktail → CH）只读访问配置；
+	// 未配置（Host 为空）时 v2 接口返回配置缺失错误，Redis 链路不受影响
+	ClickHouse SlowQueryClickHouse `mapstructure:"clickhouse" json:"clickhouse" yaml:"clickhouse"`
 }
 
 // Kafka 配置

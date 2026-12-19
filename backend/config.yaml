@@ -59,3 +59,11 @@ ghost:
 # 慢查询配置（存储库 host/port/凭据复用主 database 配置段）
 slowquery:
     storage_database: "go_rds_slowquery" # 慢查询独立存储库名
+    # v2 链路（clicktail → ClickHouse）只读访问；native 协议端口 9000
+    clickhouse:
+        host: "127.0.0.1"
+        port: 9000
+        database: "gorods_slowquery" # 表前缀来源（须与 clicktail 采集目标库一致）
+        username: "default"
+        password: "123123"
+        timeout_seconds: 5 # 建连/查询统一超时（查询缺省 30s，见 config.go）
