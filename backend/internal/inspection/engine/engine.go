@@ -112,9 +112,10 @@ func NewEngine(rules *registry.Registry, adapters *database.Registry, save SaveF
 //     error 由调用方记账；落库一条 failed 会与调度重试语义纠缠）。
 //
 // 能力门控：实例类型未注册适配器或未声明 metadata.read 能力
-// （现状 Redis 仅声明 kv 读写，不可巡检）时，产出单条 not_applicable
-// 巡检项并以 completed 状态落库返回——"不可巡检"是事实结论而非错误，
-// 不应触发调度层重试/告警。
+// （见 internal/database 各适配器 Capabilities()；Redis adapter 现已
+// 声明 CapMetadata，巡检依赖 INFO 命令元数据，可正常进入规则执行）时，
+// 产出单条 not_applicable 巡检项并以 completed 状态落库返回——
+// "不可巡检"是事实结论而非错误，不应触发调度层重试/告警。
 func (e *Engine) Run(ctx context.Context, cfg database.ConnectionConfig, dbType database.DatabaseType) (models.InspectionResult, error) {
 	started := e.now()
 

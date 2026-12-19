@@ -50,9 +50,14 @@ func (a *Adapter) Type() database.DatabaseType {
 	return database.TypeRedis
 }
 
-// Capabilities 声明能力：KV 读、KV 写。
+// Capabilities 声明能力：KV 读、KV 写、元数据读。
+//
+// CapMetadata 的语义依据：INFO 命令（内存/统计/客户端/持久化等段落）
+// 属只读元数据读取，自动巡检（inspection rules 的 Redis 规则）依赖
+// 该声明通过 engine 的统一能力门控（RequireCapability(CapMetadata)），
+// 否则 Redis 实例会被判 not_applicable 跳过全部巡检规则。
 func (a *Adapter) Capabilities() []database.Capability {
-	return []database.Capability{database.CapKVRead, database.CapKVWrite}
+	return []database.Capability{database.CapKVRead, database.CapKVWrite, database.CapMetadata}
 }
 
 // Close 无状态实现无可释放资源，恒返回 nil。

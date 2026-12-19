@@ -28,9 +28,12 @@ func TestTypeAndCapabilities(t *testing.T) {
 	assert.Equal(t, database.TypeRedis, a.Type())
 
 	caps := a.Capabilities()
-	assert.Len(t, caps, 2)
+	assert.Len(t, caps, 3)
 	assert.Contains(t, caps, database.CapKVRead)
 	assert.Contains(t, caps, database.CapKVWrite)
+	// 巡检 engine 按 CapMetadata 门控（INFO 属只读元数据），缺声明会导致
+	// Redis 实例被判 not_applicable 跳过全部巡检规则。
+	assert.Contains(t, caps, database.CapMetadata)
 }
 
 // TestCloseNoop 离线单测：Close 幂等且返回 nil。
