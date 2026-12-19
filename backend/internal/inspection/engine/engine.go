@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/keepsty/go_rds/internal/database"
+	"github.com/keepsty/go_rds/internal/inspection/governance"
 	"github.com/keepsty/go_rds/internal/inspection/models"
 	"github.com/keepsty/go_rds/internal/inspection/registry"
 )
@@ -172,11 +173,27 @@ func (e *Engine) Run(ctx context.Context, cfg database.ConnectionConfig, dbType 
 
 // newResult 组装汇总记录（ItemsJSON 序列化失败时兜底为标记性 JSON，
 // 序列化纯静态结构不应失败，防御性处理避免吞掉整轮结果）。
+//
+// E2a 治理接线（产出侧，不写 finding_status——状态变更是治理操作，
+// 由 API 驱动）：
+//   - 空 Category 统一归一为 models.GeneralCategory（治理统计按分类
+//     聚合不出现空分组）；
+//   - FindingKey 非空时经 governance.Fingerprint 计算指纹填入
+//     Fingerprint（编码单一来源，三处一致原则 §17.1）；空 FindingKey
+//     不计算——该 finding 不参与治理统计。
 func (e *Engine) newResult(cfg database.ConnectionConfig, dbType database.DatabaseType,
 	started time.Time, items []models.ItemResult,
 ) models.InspectionResult {
 	if items == nil {
 		items = []models.ItemResult{}
+	}
+	for i := range items {
+		if items[i].Category == "" {
+			items[i].Category = models.GeneralCategory
+		}
+		if items[i].FindingKey != "" {
+			items[i].Fingerprint = governance.Fingerprint(items[i].FindingKey)
+		}
 	}
 	itemsJSON, err := json.Marshal(items)
 	if err != nil {

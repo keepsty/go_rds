@@ -84,6 +84,10 @@ type InspectionResult struct {
 // TableName 表名。
 func (InspectionResult) TableName() string { return "inspection_results" }
 
+// GeneralCategory 空 Category 的归一值：规则实现未填分类时由 engine
+// 统一归入 general，治理统计按分类聚合不会出现空分组。
+const GeneralCategory = "general"
+
 // ItemResult 单条巡检规则的结果（InspectionResult.ItemsJSON 的元素）。
 //
 // Value/Threshold 均为字符串化指标：巡检项指标异构（连接数/内存占用/
@@ -97,6 +101,22 @@ type ItemResult struct {
 	Value     string `json:"value"`
 	Threshold string `json:"threshold"`
 	Advice    string `json:"advice"`
+	// Category 检查分类 slug（slow_queries/locks/memory/connections/
+	// replication 等）。规则实现按需填写；空值由 engine 统一归一为
+	// "general"（E2a 接线），保证治理统计按分类聚合时口径完整。
+	// 已有字段语义不变，本字段为纯增量（JSON 反序列化旧数据时为零值）。
+	Category string `json:"category,omitempty"`
+	// FindingKey 稳定实体标识：SQL DIGEST / db.tbl / 指标名等——同一
+	// 实体跨轮巡检取值稳定，是 Finding 指纹的输入。规则实现无法给出
+	// 稳定实体标识时留空；留空的 finding 不参与治理统计（无指纹即
+	// 无法跨轮对比 new/fixed 与重复出现天数，参考方案 §17.1：
+	// 历史空指纹行统一 fingerprint <> '' 过滤，不回填不兜底）。
+	FindingKey string `json:"finding_key,omitempty"`
+	// Fingerprint Finding 指纹（governance.Fingerprint 编码，§17.1 三处
+	// 一致原则）。**引擎派生字段**：规则实现不得填写（engine 在产出
+	// ItemsJSON 前按 FindingKey 统一计算，保证编码单一来源）；空值 =
+	// 该 finding 不参与治理统计。
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // SaveResult 写入一条巡检结果（db 由调用方提供，通常为平台库连接）。

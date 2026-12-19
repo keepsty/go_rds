@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/keepsty/go_rds/internal/database"
+	"github.com/keepsty/go_rds/internal/inspection/governance"
 	"github.com/keepsty/go_rds/internal/inspection/models"
 	"github.com/keepsty/go_rds/internal/inspection/registry"
 )
@@ -421,9 +422,104 @@ func TestRunInvalidSeverityDropsFields(t *testing.T) {
 	}
 }
 
+func TestRunFingerprintWiring(t *testing.T) {
+	// E2a 治理接线：FindingKey 非空 → engine 计算 fingerprint 填入
+	// ItemsJSON；Category 缺省归 general；不写 finding_status（engine
+	// 只产出，治理状态由 API 驱动）。
+	const digest = "0123456789abcdef0123456789abcdef" // 32-hex 原样保留
+	e, saved := newTestEngine(t,
+		&fakeAdapter{dbType: database.TypeMySQL, caps: []database.Capability{database.CapMetadata}},
+		&scriptedRule{
+			id: "MYSQL-F-010", applyTo: []database.DatabaseType{database.TypeMySQL}, behavior: "item",
+			item: models.ItemResult{
+				RuleID: "MYSQL-F-010", Severity: models.SeverityWarning,
+				Category: "slow_queries", FindingKey: digest,
+				Detail: "慢 SQL",
+			},
+		},
+		&scriptedRule{
+			id: "MYSQL-F-011", applyTo: []database.DatabaseType{database.TypeMySQL}, behavior: "item",
+			item: models.ItemResult{
+				RuleID: "MYSQL-F-011", Severity: models.SeverityCritical,
+				FindingKey: "db1.orders", // 明文实体 → md5
+				Detail:     "表膨胀",
+			},
+		},
+		itemRule("MYSQL-A-001", models.SeverityOK, database.TypeMySQL), // 无 FindingKey/Category
+	)
+
+	res, err := e.Run(context.Background(), mysqlCfg(), database.TypeMySQL)
+	if err != nil {
+		t.Fatalf("Run 返回错误: %v", err)
+	}
+
+	items := decodeItems(t, res)
+	byID := map[string]models.ItemResult{}
+	for _, it := range items {
+		byID[it.RuleID] = it
+	}
+
+	it010 := byID["MYSQL-F-010"]
+	// 三处一致原则：32-hex digest 原样作为指纹落 ItemsJSON。
+	if it010.Fingerprint != digest {
+		t.Fatalf("32-hex FindingKey 指纹 = %q, 期望原样保留 %q", it010.Fingerprint, digest)
+	}
+	if it010.Category != "slow_queries" {
+		t.Fatalf("Category = %q, 期望规则自带值不被覆盖", it010.Category)
+	}
+
+	it011 := byID["MYSQL-F-011"]
+	wantMD5 := governance.Fingerprint("db1.orders")
+	if len(wantMD5) != 32 || it011.Fingerprint != wantMD5 {
+		t.Fatalf("明文 FindingKey 指纹 = %q, 期望 md5 = %q", it011.Fingerprint, wantMD5)
+	}
+	if it011.Category != models.GeneralCategory {
+		t.Fatalf("空 Category 应归 general, got %q", it011.Category)
+	}
+
+	itA := byID["MYSQL-A-001"]
+	if itA.FindingKey != "" || itA.Fingerprint != "" {
+		t.Fatalf("空 FindingKey 不应有指纹: %+v", itA)
+	}
+
+	// 落库副本（ItemsJSON 序列化文本）同样携带指纹——落库/推送/统计
+	// 三处同源。
+	saved0 := (*saved)[0]
+	var savedItems []map[string]any
+	if err := json.Unmarshal([]byte(saved0.ItemsJSON), &savedItems); err != nil {
+		t.Fatalf("落库 ItemsJSON 反序列化失败: %v", err)
+	}
+	found := false
+	for _, m := range savedItems {
+		if m["rule_id"] == "MYSQL-F-010" && m["fingerprint"] == digest {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("落库 ItemsJSON 未携带指纹: %s", saved0.ItemsJSON)
+	}
+}
+
+func TestRunCapabilityItemHasNoFingerprint(t *testing.T) {
+	// 引擎级伪巡检项（能力门控）无 FindingKey → 无指纹，空指纹
+	// 不参与治理（§17.1 空指纹过滤口径）。
+	e, _ := newTestEngine(t,
+		&fakeAdapter{dbType: database.TypeRedis, caps: []database.Capability{database.CapKVRead}},
+		itemRule("MYSQL-A-001", models.SeverityOK, database.TypeMySQL),
+	)
+	res, err := e.Run(context.Background(), mysqlCfg(), database.TypeRedis)
+	if err != nil {
+		t.Fatalf("Run 返回错误: %v", err)
+	}
+	items := decodeItems(t, res)
+	if len(items) != 1 || items[0].Fingerprint != "" || items[0].FindingKey != "" {
+		t.Fatalf("能力门控伪巡检项不应有指纹: %+v", items)
+	}
+}
+
+// TestFallbackItemsJSONValid 序列化兜底 payload 本身必须可反序列化且
+// 语义正确（rule_id=ENGINE-JSON、severity=unknown）。
 func TestFallbackItemsJSONValid(t *testing.T) {
-	// 序列化兜底 payload 本身必须可反序列化且语义正确
-	// （rule_id=ENGINE-JSON、severity=unknown）。
 	raw := fallbackItemsJSON(errors.New("json: unsupported value"))
 	var items []models.ItemResult
 	if err := json.Unmarshal(raw, &items); err != nil {
