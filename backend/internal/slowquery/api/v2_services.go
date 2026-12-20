@@ -114,6 +114,21 @@ func listRedisRecords(form *V2RecordsForm) ([]v2Record, int64, error) {
 	if form.User != "" || form.Keyword != "" {
 		return nil, 0, fmt.Errorf("slowquery v2: redis 链路不支持 user/keyword 筛选条件（请去除后重试）")
 	}
+	// instance_ids 集群过滤：v1 存储检索仅支持单实例等值下推。单实例 ID
+	// 直接映射 v1 InstanceID；多实例不做内存过滤（分页语义在过滤前生效会
+	// 产出错误页，同 user/keyword 的 fail-safe 口径），显式报错引导前端。
+	instIDs, err := form.InstanceIDList()
+	if err != nil {
+		return nil, 0, err
+	}
+	var v1InstanceID uint
+	switch len(instIDs) {
+	case 0:
+	case 1:
+		v1InstanceID = uint(instIDs[0])
+	default:
+		return nil, 0, fmt.Errorf("slowquery v2: redis 链路暂不支持多实例（instance_ids）过滤，请传单个实例 ID")
+	}
 	db, err := getDB()
 	if err != nil {
 		return nil, 0, err
@@ -121,6 +136,7 @@ func listRedisRecords(form *V2RecordsForm) ([]v2Record, int64, error) {
 	v1Form := &GetRecordsForm{
 		Page:          form.Page,
 		PageSize:      form.PageSize,
+		InstanceID:    v1InstanceID,
 		DBType:        "redis",
 		DBName:        form.DB,
 		Fingerprint:   form.Digest,
@@ -246,13 +262,17 @@ func trendV2(form *V2TrendForm) ([]clickstore.TrendPoint, error) {
 	if err != nil {
 		return nil, err
 	}
+	instIDs, err := ParseInstanceIDs(form.InstanceIDs)
+	if err != nil {
+		return nil, err
+	}
 	st, et, err := bindV2Time(form.Start, form.End)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := queryCtx()
 	defer cancel()
-	return store.Trend(ctx, form.DBType, time.Unix(st, 0), time.Unix(et, 0), g)
+	return store.Trend(ctx, form.DBType, time.Unix(st, 0), time.Unix(et, 0), g, instIDs)
 }
 
 // detailV2 detail 端点：三元组定位（event_time + digest + query_hash）。
@@ -287,7 +307,9 @@ type collectStatusResult struct {
 
 // collectV2Status collect-status：平台实例清单（MySQL/TiDB/Doris）×
 // CH 写入/事件快照合并判定。Redis 实例不走 clicktail 链路，不纳入。
-func collectV2Status() (*collectStatusResult, error) {
+// instanceIDs 可选集群过滤（DV2c 契约：集群详情页只看本集群实例）——
+// CH 快照仍取全量分组（聚合探针量级小），在合并阶段按集合筛平台实例清单。
+func collectV2Status(instanceIDs []uint32) (*collectStatusResult, error) {
 	store, err := getCHStore()
 	if err != nil {
 		return nil, err
@@ -301,6 +323,19 @@ func collectV2Status() (*collectStatusResult, error) {
 	instances, err := listClicktailInstances()
 	if err != nil {
 		return nil, err
+	}
+	if len(instanceIDs) > 0 {
+		want := make(map[uint32]bool, len(instanceIDs))
+		for _, id := range instanceIDs {
+			want[id] = true
+		}
+		filtered := make([]clicktailInstance, 0, len(instanceIDs))
+		for _, ins := range instances {
+			if want[ins.id] {
+				filtered = append(filtered, ins)
+			}
+		}
+		instances = filtered
 	}
 
 	items := make([]collectStatusItem, 0, len(instances))

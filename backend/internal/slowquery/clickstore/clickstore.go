@@ -131,8 +131,15 @@ type Record struct {
 // RecordQuery records/export 检索条件。Keyword 仅在时间窗 ≤24h 时允许
 // （store 层强制校验，防绕过；api 层不做重复校验）。
 type RecordQuery struct {
-	Start, End     time.Time
-	InstanceID     uint32
+	Start, End time.Time
+	InstanceID uint32
+	// InstanceIDs 集群实例集合过滤（v2 集群视图，DV2c 契约）：非空时追加
+	// `instance_id IN (...)`。只存 parse 后的 uint 切片（数字白名单化），
+	// IN 占位符逐位绑定，禁止把值拼进 SQL 文本。空=不过滤（全局视图）。
+	// 与 db_type 不做强校验：同一集群内实例同类型，实例清单由前端从集群
+	// 详情 API 取得后传入；若传入 ID 与 db_type 不符（实例不存在或类型不符），
+	// 查询结果自然为空。
+	InstanceIDs    []uint32
 	User           string
 	DB             string
 	Digest         string
@@ -142,6 +149,30 @@ type RecordQuery struct {
 	PageSize       int
 	// Limit 直接限制行数（导出场景传 MaxExportRows+1 判断截断）；0 时按分页语义
 	Limit int
+}
+
+// instanceIDCond instance_ids → 参数化 IN 条件（占位符按数量展开，
+// 值一律走绑定）。空切片返回空条件（不过滤）。
+func instanceIDCond(ids []uint32) (string, []any) {
+	if len(ids) == 0 {
+		return "", nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return "instance_id IN (" + placeholders + ")", args
+}
+
+// andInstanceIDCond 内联进既有 WHERE 文本的变体：非空时自带前导 " AND "，
+// 空时返回空串（防占位符与后续列名粘连成非法标识符）。
+func andInstanceIDCond(ids []uint32) (string, []any) {
+	cond, args := instanceIDCond(ids)
+	if cond == "" {
+		return "", nil
+	}
+	return " AND " + cond, args
 }
 
 // maxKeywordWindow keyword 过滤允许的最大时间窗（参考方案 5.2：防止全表
@@ -159,6 +190,13 @@ func buildWhere(table string, q *RecordQuery) (string, []any) {
 	if q.InstanceID > 0 {
 		conds = append(conds, "instance_id = ?")
 		args = append(args, q.InstanceID)
+	}
+	// 集群实例集合过滤（见 RecordQuery.InstanceIDs 注释：数字白名单化 +
+	// 参数化绑定；与 db_type 不做强校验，类型不符结果自然为空）
+	instCond, instArgs := instanceIDCond(q.InstanceIDs)
+	if instCond != "" {
+		conds = append(conds, instCond)
+		args = append(args, instArgs...)
 	}
 	if q.User != "" {
 		conds = append(conds, "user = ?")
@@ -260,12 +298,14 @@ LIMIT 1`,
 	return sql, []any{tm.Unix(), digest, queryHash}
 }
 
-// TopQuery top-digests 检索条件。
+// TopQuery top-digests 检索条件。InstanceIDs 集群实例集合过滤（口径同
+// RecordQuery.InstanceIDs：内层聚合与占比分母子查询同集合过滤）。
 type TopQuery struct {
-	Start, End time.Time
-	Metric     string // total_time/count/avg_time/max_time（NormalizeMetric 校验）
-	MinCount   uint64
-	Limit      int
+	Start, End  time.Time
+	InstanceIDs []uint32
+	Metric      string // total_time/count/avg_time/max_time（NormalizeMetric 校验）
+	MinCount    uint64
+	Limit       int
 }
 
 // orderByExpr metric → 排序口径（外层按内层聚合别名排序，聚合表达式统一
@@ -345,8 +385,11 @@ func buildTopSQL(database, table string, q *TopQuery) (string, []any) {
 		return "", nil
 	}
 	start, end := q.Start.Unix(), q.End.Unix()
+	// instance_ids 集群过滤：内层聚合与占比分母同口径（同一实例集合内归一，
+	// time_share 在集群视图内有意义）
+	instCond, instArgs := andInstanceIDCond(q.InstanceIDs)
 	sql := fmt.Sprintf(`SELECT digest, cnt, total_time, avg_time, max_time, sample_query, query_hash,
-       total_time / (SELECT SUM(query_time) FROM %s.%s FINAL WHERE _time >= ? AND _time <= ?) AS time_share
+       total_time / (SELECT SUM(query_time) FROM %s.%s FINAL WHERE _time >= ? AND _time <= ?%s) AS time_share
 FROM (
     SELECT %s AS digest,
            count() AS cnt,
@@ -356,24 +399,32 @@ FROM (
            any(query) AS sample_query,
            lower(hex(MD5(any(query)))) AS query_hash
     FROM %s.%s FINAL
-    WHERE _time >= ? AND _time <= ?
+    WHERE _time >= ? AND _time <= ?%s
     GROUP BY digest
     HAVING count() >= ?)
 ORDER BY %s
-LIMIT ?`, database, table, digestExpr(table), database, table, order)
-	args := []any{start, end, start, end, q.MinCount, ClampLimit(q.Limit)}
+LIMIT ?`, database, table, instCond, digestExpr(table), database, table, instCond, order)
+	args := []any{start, end}
+	args = append(args, instArgs...) // 占比分母子查询
+	args = append(args, start, end)
+	args = append(args, instArgs...) // 内层聚合
+	args = append(args, q.MinCount, ClampLimit(q.Limit))
 	return sql, args
 }
 
 // buildTopTotalsSQL 全窗总量/排除数：excluded_count = digest 为空的行数
-// （无法聚合出指纹的行，明细口径不纳入排行）。
+// （无法聚合出指纹的行，明细口径不纳入排行）。instance_ids 同口径过滤。
 func buildTopTotalsSQL(database, table string, q *TopQuery) (string, []any) {
+	instCond, instArgs := andInstanceIDCond(q.InstanceIDs)
 	sql := fmt.Sprintf(`SELECT count() AS total_rows,
        countIf(%s = '') AS excluded_count,
        SUM(query_time) AS total_time
 FROM %s.%s FINAL
-WHERE toUnixTimestamp(_time) >= ? AND toUnixTimestamp(_time) <= ?`, digestExpr(table), database, table)
-	return sql, []any{q.Start.Unix(), q.End.Unix()}
+WHERE toUnixTimestamp(_time) >= ? AND toUnixTimestamp(_time) <= ?%s`,
+		digestExpr(table), database, table, instCond)
+	args := []any{q.Start.Unix(), q.End.Unix()}
+	args = append(args, instArgs...)
+	return sql, args
 }
 
 // DigestStat top-digests 聚合项。
@@ -408,7 +459,8 @@ func TrendGranularity(span time.Duration) int {
 }
 
 // buildTrendSQL 趋势聚合 SQL：按粒度分桶 count/avg/p95（quantile(0.95)）。
-func buildTrendSQL(database, table string, start, end time.Time, granularitySec int) (string, []any) {
+// instanceIDs 集群实例集合过滤（口径同 RecordQuery.InstanceIDs）。
+func buildTrendSQL(database, table string, start, end time.Time, granularitySec int, instanceIDs []uint32) (string, []any) {
 	var bucket string
 	switch granularitySec {
 	case 60:
@@ -420,15 +472,18 @@ func buildTrendSQL(database, table string, start, end time.Time, granularitySec 
 	default:
 		return "", nil
 	}
+	instCond, instArgs := andInstanceIDCond(instanceIDs)
 	sql := fmt.Sprintf(`SELECT %s AS bucket,
        count() AS cnt,
        AVG(toFloat64(query_time)) AS avg_time,
        quantile(0.95)(toFloat64(query_time)) AS p95_time
 FROM %s.%s FINAL
-WHERE toUnixTimestamp(_time) >= ? AND toUnixTimestamp(_time) <= ?
+WHERE toUnixTimestamp(_time) >= ? AND toUnixTimestamp(_time) <= ?%s
 GROUP BY bucket
-ORDER BY bucket ASC`, bucket, database, table)
-	return sql, []any{start.Unix(), end.Unix()}
+ORDER BY bucket ASC`, bucket, database, table, instCond)
+	args := []any{start.Unix(), end.Unix()}
+	args = append(args, instArgs...)
+	return sql, args
 }
 
 // TrendPoint 趋势序列项。
@@ -807,8 +862,9 @@ func (s *Store) TopDigests(ctx context.Context, dbType string, q *TopQuery) (*To
 }
 
 // Trend 趋势序列。granularity 为 auto/60/3600/86400（api 层解析 auto →
-// TrendGranularity(end-start)；显式值校验）。
-func (s *Store) Trend(ctx context.Context, dbType string, start, end time.Time, granularitySec int) ([]TrendPoint, error) {
+// TrendGranularity(end-start)；显式值校验）。instanceIDs 集群实例集合过滤
+// （空=不过滤；口径同 RecordQuery.InstanceIDs）。
+func (s *Store) Trend(ctx context.Context, dbType string, start, end time.Time, granularitySec int, instanceIDs []uint32) ([]TrendPoint, error) {
 	table, err := tableForDBType(dbType)
 	if err != nil {
 		return nil, err
@@ -818,7 +874,7 @@ func (s *Store) Trend(ctx context.Context, dbType string, start, end time.Time, 
 	default:
 		return nil, fmt.Errorf("slowquery clickstore: granularity %d 非法（支持 60/3600/86400）", granularitySec)
 	}
-	sql, args := buildTrendSQL(s.opts.Database, table, start, end, granularitySec)
+	sql, args := buildTrendSQL(s.opts.Database, table, start, end, granularitySec, instanceIDs)
 	if sql == "" {
 		return nil, fmt.Errorf("slowquery clickstore: granularity %d 非法", granularitySec)
 	}

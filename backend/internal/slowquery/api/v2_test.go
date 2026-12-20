@@ -124,6 +124,113 @@ func TestMD5Hex(t *testing.T) {
 	}
 }
 
+// --- instance_ids 集群过滤（DV2c 契约：可选参数，空=全局视图） ---
+
+func TestParseInstanceIDs(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []uint32
+	}{
+		{"", nil},                            // 空=不过滤（全局视图）
+		{"   ", nil},                         // 全空白同空
+		{"1", []uint32{1}},                   // 单实例
+		{"1,3,7", []uint32{1, 3, 7}},         // 多实例
+		{" 2 , 4 ", []uint32{2, 4}},          // 容忍空白
+		{"5,", []uint32{5}},                  // 容忍尾逗号
+		{"4294967295", []uint32{4294967295}}, // uint32 上界
+	}
+	for _, c := range cases {
+		got, err := ParseInstanceIDs(c.in)
+		if err != nil {
+			t.Errorf("ParseInstanceIDs(%q) unexpected err: %v", c.in, err)
+			continue
+		}
+		if len(got) != len(c.want) {
+			t.Errorf("ParseInstanceIDs(%q) = %v, want %v", c.in, got, c.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Errorf("ParseInstanceIDs(%q) = %v, want %v", c.in, got, c.want)
+			}
+		}
+	}
+	// 非数字/越界必须拒绝（数字白名单化：值不得进 SQL 文本）
+	for _, bad := range []string{"1;x", "a,b", "1,99999999999", "-1", "1.5"} {
+		if _, err := ParseInstanceIDs(bad); err == nil {
+			t.Errorf("ParseInstanceIDs(%q) must fail", bad)
+		}
+	}
+}
+
+func TestV2RecordsFormInstanceIDs(t *testing.T) {
+	f := &V2RecordsForm{
+		DBType: "mysql", Start: "2026-12-19 00:00:00", End: "2026-12-19 06:00:00",
+		InstanceIDs: "1,3,7",
+	}
+	q, err := f.Query()
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(q.InstanceIDs) != 3 || q.InstanceIDs[0] != 1 || q.InstanceIDs[2] != 7 {
+		t.Errorf("query instance_ids mismatch: %v", q.InstanceIDs)
+	}
+
+	// 空参 → nil（不过滤）
+	f2 := &V2RecordsForm{DBType: "mysql", Start: "2026-12-19 00:00:00", End: "2026-12-19 06:00:00"}
+	q2, err := f2.Query()
+	if err != nil || q2.InstanceIDs != nil {
+		t.Errorf("empty instance_ids must pass through nil: %v err=%v", q2.InstanceIDs, err)
+	}
+
+	// 非法值必须拒绝（绑定阶段即报错，不进查询）
+	f3 := &V2RecordsForm{DBType: "mysql", Start: "2026-12-19 00:00:00", End: "2026-12-19 06:00:00", InstanceIDs: "1;x"}
+	if _, err = f3.Query(); err == nil {
+		t.Errorf("invalid instance_ids must fail")
+	}
+}
+
+func TestV2TopDigestsFormInstanceIDs(t *testing.T) {
+	f := &V2TopDigestsForm{
+		DBType: "mysql", Start: "2026-12-19 00:00:00", End: "2026-12-19 06:00:00",
+		InstanceIDs: "5,9",
+	}
+	q, err := f.Query()
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(q.InstanceIDs) != 2 || q.InstanceIDs[0] != 5 || q.InstanceIDs[1] != 9 {
+		t.Errorf("top query instance_ids mismatch: %v", q.InstanceIDs)
+	}
+	f2 := &V2TopDigestsForm{DBType: "mysql", Start: "2026-12-19 00:00:00", End: "2026-12-19 06:00:00", InstanceIDs: "bogus"}
+	if _, err = f2.Query(); err == nil {
+		t.Errorf("invalid top instance_ids must fail")
+	}
+}
+
+func TestListRedisRecordsInstanceIDs(t *testing.T) {
+	// 多实例：v1 存储仅支持单实例等值下推，不做内存过滤（分页语义先于过滤
+	// 会产出错误页）——显式报错 fail-safe
+	f := &V2RecordsForm{DBType: "redis", Start: "2026-12-19 00:00:00", End: "2026-12-19 01:00:00", InstanceIDs: "1,3"}
+	_, _, err := listRedisRecords(f)
+	if err == nil || !strings.Contains(err.Error(), "多实例") {
+		t.Errorf("redis 多实例过滤必须显式拒绝: %v", err)
+	}
+	// 非法值：解析阶段即拒绝（先于存储访问）
+	f2 := &V2RecordsForm{DBType: "redis", Start: "2026-12-19 00:00:00", End: "2026-12-19 01:00:00", InstanceIDs: "x"}
+	_, _, err = listRedisRecords(f2)
+	if err == nil || !strings.Contains(err.Error(), "instance_ids") {
+		t.Errorf("redis 非法 instance_ids 必须拒绝: %v", err)
+	}
+	// 导出路径复用同一校验
+	f3 := &V2ExportForm{V2RecordsForm: V2RecordsForm{
+		DBType: "redis", Start: "2026-12-19 00:00:00", End: "2026-12-19 01:00:00", InstanceIDs: "1,3",
+	}}
+	if _, _, err = listV2Export(f3); err == nil || !strings.Contains(err.Error(), "多实例") {
+		t.Errorf("redis 导出路径必须同样拒绝多实例: %v", err)
+	}
+}
+
 // --- 审查修复回归：Redis 链路筛选校验 / 截断口径 / CSV 公式注入 ---
 
 func TestListRedisRecordsRejectsUnsupportedFilters(t *testing.T) {

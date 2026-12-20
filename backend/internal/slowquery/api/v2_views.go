@@ -83,8 +83,19 @@ func GetV2TrendView(c *gin.Context) {
 }
 
 // GetV2CollectStatusView GET /api/v1/slowquery/v2/collect-status
+// instance_ids 可选（DV2c：集群详情页只看本集群实例）。
 func GetV2CollectStatusView(c *gin.Context) {
-	result, err := collectV2Status()
+	var form V2CollectStatusForm
+	if err := c.ShouldBind(&form); err != nil {
+		response.ValidateFail(c, err.Error())
+		return
+	}
+	instIDs, err := ParseInstanceIDs(form.InstanceIDs)
+	if err != nil {
+		response.ValidateFail(c, err.Error())
+		return
+	}
+	result, err := collectV2Status(instIDs)
 	if err != nil {
 		response.Fail(c, err.Error())
 		return
@@ -185,18 +196,19 @@ func logV2Export(c *gin.Context, form *V2RecordsForm, rows int, truncated bool) 
 	}
 	operator, _ := middleware.GetUserNameFromJWT(c)
 	global.App.Log.WithFields(map[string]any{
-		"operator":  operator,
-		"db_type":   form.DBType,
-		"start":     form.Start,
-		"end":       form.End,
-		"user":      form.User,
-		"db":        form.DB,
-		"digest":    form.Digest,
-		"keyword":   form.Keyword,
-		"rows":      rows,
-		"truncated": truncated,
-		"max_rows":  clickstore.MaxExportRows,
-		"action":    "slowquery_v2_export",
+		"operator":     operator,
+		"db_type":      form.DBType,
+		"start":        form.Start,
+		"end":          form.End,
+		"instance_ids": form.InstanceIDs,
+		"user":         form.User,
+		"db":           form.DB,
+		"digest":       form.Digest,
+		"keyword":      form.Keyword,
+		"rows":         rows,
+		"truncated":    truncated,
+		"max_rows":     clickstore.MaxExportRows,
+		"action":       "slowquery_v2_export",
 	}).Info("慢查询 v2 数据导出")
 }
 

@@ -68,8 +68,14 @@ func TestRealCHListRecords(t *testing.T) {
 	if total < 1 {
 		t.Skipf("mysql_slow_log 无 DV1 数据（total=%d），跳过断言", total)
 	}
-	if len(list) != int(total) {
-		t.Errorf("len(list)=%d total=%d", len(list), total)
+	// 分页语义：len(list) ≤ PageSize；共享 dev 容器可能含其他会话写入的
+	// 超量数据（total > 10 时取满一页即正确）
+	wantLen := int(total)
+	if wantLen > 10 {
+		wantLen = 10
+	}
+	if len(list) != wantLen {
+		t.Errorf("len(list)=%d want %d (total=%d)", len(list), wantLen, total)
 	}
 	rec := list[0]
 	if rec.Query == "" {
@@ -165,7 +171,7 @@ func TestRealCHTopAndTrend(t *testing.T) {
 	}
 	t.Logf("top: %+v", top)
 
-	points, err := s.Trend(context.Background(), "mysql", now.Add(-72*time.Hour), now.Add(48*time.Hour), 3600)
+	points, err := s.Trend(context.Background(), "mysql", now.Add(-72*time.Hour), now.Add(48*time.Hour), 3600, nil)
 	if err != nil {
 		t.Fatalf("Trend: %v", err)
 	}
@@ -176,7 +182,7 @@ func TestRealCHTopAndTrend(t *testing.T) {
 	t.Logf("trend points=%d sum=%d", len(points), sum)
 
 	// 非法 granularity 必须拒绝
-	if _, err := s.Trend(context.Background(), "mysql", now.Add(-time.Hour), now, 777); err == nil {
+	if _, err := s.Trend(context.Background(), "mysql", now.Add(-time.Hour), now, 777, nil); err == nil {
 		t.Errorf("非法 granularity 必须报错")
 	}
 }
@@ -237,5 +243,177 @@ func TestRealCHExport(t *testing.T) {
 	}
 	if len(list) == 0 {
 		t.Skip("无数据")
+	}
+}
+
+// TestRealCHInstanceIDsFilter 真实集群过滤（instance_ids）：临时库造两实例
+// 数据 → 单实例过滤只返回该实例行、IN 多实例返回并集、排行/趋势/导出同口径。
+// 共享 dev 容器主表不写入测试数据：临时库建/查/删自持，结束即回收。
+func TestRealCHInstanceIDsFilter(t *testing.T) {
+	s := testStore(t)
+	defer s.Close()
+	ctx := context.Background()
+
+	conn, err := s.getConn(ctx)
+	if err != nil {
+		t.Fatalf("getConn: %v", err)
+	}
+	tmpDB := fmt.Sprintf("gorods_slowquery_inst_test_%d", time.Now().UnixNano()%1000000)
+	cleanup := func() { _ = conn.Exec(ctx, "DROP DATABASE IF EXISTS "+tmpDB) }
+	defer cleanup()
+	if err := conn.Exec(ctx, "DROP DATABASE IF EXISTS "+tmpDB); err != nil {
+		t.Fatalf("drop stale tmp db: %v", err)
+	}
+	if err := conn.Exec(ctx, "CREATE DATABASE "+tmpDB); err != nil {
+		t.Fatalf("create tmp db: %v", err)
+	}
+	create := fmt.Sprintf(`CREATE TABLE %s.mysql_slow_log (
+		_time DateTime,
+		instance_id UInt32,
+		database String,
+		user String,
+		query_time Float32,
+		rows_examined UInt32,
+		rows_sent UInt32,
+		normalized_query String,
+		query String
+	) ENGINE = ReplacingMergeTree ORDER BY (_time, instance_id, normalized_query)`, tmpDB)
+	if err := conn.Exec(ctx, create); err != nil {
+		t.Fatalf("create tmp table: %v", err)
+	}
+
+	const instA = uint32(990001)
+	const instB = uint32(990002)
+	insert := func(inst uint32, sqlText string) {
+		t.Helper()
+		q := `INSERT INTO ` + tmpDB + `.mysql_slow_log
+			(_time, instance_id, database, user, query_time, rows_examined, rows_sent, normalized_query, query)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		if err := conn.Exec(ctx, q, time.Now().Truncate(time.Second), inst,
+			"orders", "ops", 0.5, 100, 10, sqlText, sqlText); err != nil {
+			t.Fatalf("insert instance %d: %v", inst, err)
+		}
+	}
+	insert(instA, "SELECT SLEEP(0.5) /* inst_a_1 */")
+	insert(instA, "SELECT SLEEP(0.6) /* inst_a_2 */")
+	insert(instB, "SELECT SLEEP(0.7) /* inst_b_1 */")
+
+	// 独立 Store 指向临时库（同连接凭据，Database 换成临时库名）
+	ts := New(Options{
+		Host:     envOr("GORDS_TEST_CH_HOST", "127.0.0.1"),
+		Port:     9000,
+		Database: tmpDB,
+		Username: envOr("GORDS_TEST_CH_USER", "default"),
+		Password: envOr("GORDS_TEST_CH_PASSWORD", "123123"),
+		Timeout:  5 * time.Second,
+	})
+	defer ts.Close()
+
+	now := time.Now()
+	window := func() *RecordQuery {
+		return &RecordQuery{Start: now.Add(-time.Hour), End: now.Add(time.Hour)}
+	}
+	instIn := func(recs []Record, ids ...uint32) bool {
+		for _, r := range recs {
+			ok := false
+			for _, id := range ids {
+				if r.InstanceID == id {
+					ok = true
+					break
+				}
+			}
+			if !ok {
+				return false
+			}
+		}
+		return true
+	}
+
+	// 单实例：只返回该实例的行
+	single, stotal, err := ts.ListRecords(ctx, "mysql", func() *RecordQuery {
+		q := window()
+		q.InstanceIDs = []uint32{instA}
+		q.Page, q.PageSize = 1, 10
+		return q
+	}())
+	if err != nil {
+		t.Fatalf("ListRecords(instance_ids=%d): %v", instA, err)
+	}
+	if stotal != 2 || len(single) != 2 {
+		t.Errorf("单实例过滤 total=%d len=%d, want 2/2", stotal, len(single))
+	}
+	if !instIn(single, instA) {
+		t.Errorf("单实例过滤混入其他实例行: %+v", single)
+	}
+
+	// IN 多实例：并集
+	multi, mtotal, err := ts.ListRecords(ctx, "mysql", func() *RecordQuery {
+		q := window()
+		q.InstanceIDs = []uint32{instA, instB}
+		q.Page, q.PageSize = 1, 10
+		return q
+	}())
+	if err != nil {
+		t.Fatalf("ListRecords(instance_ids=IN): %v", err)
+	}
+	if mtotal != 3 || len(multi) != 3 {
+		t.Errorf("IN 多实例并集 total=%d len=%d, want 3/3", mtotal, len(multi))
+	}
+	if !instIn(multi, instA, instB) {
+		t.Errorf("IN 并集混入集合外实例行: %+v", multi)
+	}
+
+	// 不存在的实例：结果自然为空（与 db_type 不做强校验的口径验证）
+	ghost, gtotal, err := ts.ListRecords(ctx, "mysql", func() *RecordQuery {
+		q := window()
+		q.InstanceIDs = []uint32{999999}
+		q.Page, q.PageSize = 1, 10
+		return q
+	}())
+	if err != nil || gtotal != 0 || len(ghost) != 0 {
+		t.Errorf("不存在实例应自然为空: total=%d len=%d err=%v", gtotal, len(ghost), err)
+	}
+
+	// 排行同口径：只统计该实例
+	top, err := ts.TopDigests(ctx, "mysql", &TopQuery{
+		Start: window().Start, End: window().End,
+		Metric: "count", MinCount: 1, Limit: 10,
+		InstanceIDs: []uint32{instA},
+	})
+	if err != nil {
+		t.Fatalf("TopDigests(instance_ids): %v", err)
+	}
+	var topCnt uint64
+	for _, item := range top.Items {
+		topCnt += item.Count
+	}
+	if topCnt != 2 {
+		t.Errorf("排行应只含实例 %d 的 2 条, got %d: %+v", instA, topCnt, top.Items)
+	}
+
+	// 趋势同口径
+	points, err := ts.Trend(ctx, "mysql", window().Start, window().End, 3600, []uint32{instB})
+	if err != nil {
+		t.Fatalf("Trend(instance_ids): %v", err)
+	}
+	var trendCnt uint64
+	for _, p := range points {
+		trendCnt += p.Count
+	}
+	if trendCnt != 1 {
+		t.Errorf("趋势应只含实例 %d 的 1 条, got %d: %+v", instB, trendCnt, points)
+	}
+
+	// 导出同口径（limit+1 探测：3 行 < 100 上限不截断）
+	exported, truncated, err := ts.ListExport(ctx, "mysql", func() *RecordQuery {
+		q := window()
+		q.InstanceIDs = []uint32{instA, instB}
+		return q
+	}(), 100)
+	if err != nil {
+		t.Fatalf("ListExport(instance_ids): %v", err)
+	}
+	if truncated || len(exported) != 3 || !instIn(exported, instA, instB) {
+		t.Errorf("导出应含并集 3 行且不截断: len=%d truncated=%v", len(exported), truncated)
 	}
 }
