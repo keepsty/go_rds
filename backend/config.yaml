@@ -56,6 +56,63 @@ ghost:
             "--chunk-size=800",
         ]
 
+# 备份工具矩阵配置（GORDS 阶段 F2）
+# 占位符：{host} {port} {user} {db} {backup_dir} {date} {password}
+# 凭据注入：mysqldump/xtrabackup 经 MYSQL_PWD 环境变量注入（模板不含密码，/proc cmdline 无泄漏）；
+#           dumpling/br 为 Go 实现，不读 MYSQL_PWD，模板用 {password} 占位注入，日志/输出统一脱敏。
+# binary 路径只允许来自本配置（白名单执行），不接受请求传入。
+# 执行位置约束：mysqldump/dumpling/br 可远程执行；xtrabackup 需 DB 主机本地
+#（本期以"执行机本地已安装工具"为前提，SSH 执行器属后续演进）；Redis 走 BGSAVE 协议触发。
+# Doris 走原生 BACKUP/EXPORT SQL 适配器（后续任务）；ClickHouse 本期不做备份。
+backup_tools:
+    timeout_seconds: 7200 # 单次备份命令超时（秒），默认 2h
+    redis_data_dir: "/var/lib/redis" # Redis 实例 RDB 数据目录（dump.rdb 落盘路径）
+    mysql_mysqldump:
+        path: "/usr/bin/mysqldump"
+        args:
+            [
+                "--host={host}",
+                "--port={port}",
+                "--user={user}",
+                "--single-transaction",
+                "--routines",
+                "--triggers",
+                "--events",
+                "--databases",
+                "{db}",
+                "--result-file={backup_dir}/{db}_{date}.sql",
+            ]
+    mysql_xtrabackup:
+        path: "/usr/bin/xtrabackup"
+        args:
+            [
+                "--host={host}",
+                "--port={port}",
+                "--user={user}",
+                "--backup",
+                "--target-dir={backup_dir}/{date}",
+            ]
+    tidb_dumpling:
+        path: "/usr/local/bin/dumpling"
+        args:
+            [
+                "-h", "{host}",
+                "-P", "{port}",
+                "-u", "{user}",
+                "--password={password}", # 执行时占位替换，日志/输出统一脱敏
+                "-o", "{backup_dir}/{db}_{date}",
+                "{db}",
+            ]
+    tidb_br:
+        path: "/usr/local/bin/br"
+        args:
+            [
+                "backup", "full",
+                "--pd", "{host}:2379", # br 直连 PD，{host} 为 PD 地址
+                "--storage", "file://{backup_dir}/{date}",
+                "--send-credentials-to-tikv=false",
+            ]
+
 # 慢查询配置（存储库 host/port/凭据复用主 database 配置段）
 slowquery:
     storage_database: "go_rds_slowquery" # 慢查询独立存储库名

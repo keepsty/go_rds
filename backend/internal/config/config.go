@@ -47,6 +47,37 @@ type Ghost struct {
 	Args []string `mapstructure:"args" json:"args" yaml:"args"`
 }
 
+// BackupTool 备份外部工具定义（阶段 F2 备份工具矩阵执行器）。
+// Path 为 binary 绝对路径，Args 为参数模板（支持占位符：
+// {host} {port} {user} {db} {backup_dir} {date} {password}）。
+// binary 只能来自 config 注册，不接受请求传入（防注入红线）。
+type BackupTool struct {
+	Path string   `mapstructure:"path" json:"path" yaml:"path"`
+	Args []string `mapstructure:"args" json:"args" yaml:"args"`
+}
+
+// BackupTools 备份工具矩阵配置段。
+//
+// 凭据注入选型（不落日志为红线）：
+//   - mysqldump/xtrabackup 基于 libmysqlclient，原生读取 MYSQL_PWD 环境变量 →
+//     执行器统一经环境变量注入密码，参数模板不出现密码（/proc cmdline 无泄漏）；
+//   - dumpling/br 为 Go 实现，不读 MYSQL_PWD → 模板用 {password} 占位注入参数，
+//     执行器渲染日志/采集输出时统一脱敏（MaskBackupCommand + 输出密码擦除），
+//     命令不落盘，属本期可接受方案，后续可演进为 --password-file / config-file。
+type BackupTools struct {
+	// TimeoutSeconds 单次备份命令超时（秒），缺省 7200（2h）
+	TimeoutSeconds int `mapstructure:"timeout_seconds" json:"timeout_seconds" yaml:"timeout_seconds"`
+	// RedisDataDir Redis 实例 RDB 数据目录（BGSAVE 后 dump.rdb 落盘路径，记录 backup_path 用）
+	RedisDataDir string `mapstructure:"redis_data_dir" json:"redis_data_dir" yaml:"redis_data_dir"`
+
+	MySQLMysqldump  BackupTool `mapstructure:"mysql_mysqldump" json:"mysql_mysqldump" yaml:"mysql_mysqldump"`
+	MySQLXtrabackup BackupTool `mapstructure:"mysql_xtrabackup" json:"mysql_xtrabackup" yaml:"mysql_xtrabackup"`
+	TidbBr          BackupTool `mapstructure:"tidb_br" json:"tidb_br" yaml:"tidb_br"`
+	TidbDumpling    BackupTool `mapstructure:"tidb_dumpling" json:"tidb_dumpling" yaml:"tidb_dumpling"`
+	// Redis 备份走 BGSAVE（go-redis 协议触发），不经外部命令，无此处配置。
+	// Doris（原生 BACKUP/EXPORT SQL）与 ClickHouse（本期不做）不经工具矩阵。
+}
+
 type Notify struct {
 	NoticeURL string `mapstructure:"notice_url" json:"notice_url" yaml:"notice_url"`
 	Wechat    struct {
@@ -178,18 +209,19 @@ type TablesSize struct {
 }
 
 type Configuration struct {
-	App        App        `mapstructure:"app" json:"app" yaml:"app"`
-	Crontab    Crontab    `mapstructure:"crontab" json:"crontab" yaml:"crontab"`
-	Log        Log        `mapstructure:"log" json:"log" yaml:"log"`
-	Database   Database   `mapstructure:"database" json:"database" yaml:"database"`
-	Redis      Redis      `mapstructure:"redis" json:"redis" yaml:"redis"`
-	Das        Das        `mapstructure:"das" json:"das" yaml:"das"`
-	Ghost      Ghost      `mapstructure:"ghost" json:"ghost" yaml:"ghost"`
-	Notify     Notify     `mapstructure:"-" json:"notify" yaml:"-"`
-	ProxySQL   ProxySQL   `mapstructure:"proxysql" json:"proxysql" yaml:"proxysql"`
-	Kafka      Kafka      `mapstructure:"kafka" json:"kafka" yaml:"kafka"`
-	SlowQuery  SlowQuery  `mapstructure:"slowquery" json:"slowquery" yaml:"slowquery"`
-	Inspection Inspection `mapstructure:"inspection" json:"inspection" yaml:"inspection"`
-	Monitor    Monitor    `mapstructure:"monitor" json:"monitor" yaml:"monitor"`
-	TablesSize TablesSize `mapstructure:"tables_size" json:"tables_size" yaml:"tables_size"`
+	App         App         `mapstructure:"app" json:"app" yaml:"app"`
+	Crontab     Crontab     `mapstructure:"crontab" json:"crontab" yaml:"crontab"`
+	Log         Log         `mapstructure:"log" json:"log" yaml:"log"`
+	Database    Database    `mapstructure:"database" json:"database" yaml:"database"`
+	Redis       Redis       `mapstructure:"redis" json:"redis" yaml:"redis"`
+	Das         Das         `mapstructure:"das" json:"das" yaml:"das"`
+	Ghost       Ghost       `mapstructure:"ghost" json:"ghost" yaml:"ghost"`
+	BackupTools BackupTools `mapstructure:"backup_tools" json:"backup_tools" yaml:"backup_tools"`
+	Notify      Notify      `mapstructure:"-" json:"notify" yaml:"-"`
+	ProxySQL    ProxySQL    `mapstructure:"proxysql" json:"proxysql" yaml:"proxysql"`
+	Kafka       Kafka       `mapstructure:"kafka" json:"kafka" yaml:"kafka"`
+	SlowQuery   SlowQuery   `mapstructure:"slowquery" json:"slowquery" yaml:"slowquery"`
+	Inspection  Inspection  `mapstructure:"inspection" json:"inspection" yaml:"inspection"`
+	Monitor     Monitor     `mapstructure:"monitor" json:"monitor" yaml:"monitor"`
+	TablesSize  TablesSize  `mapstructure:"tables_size" json:"tables_size" yaml:"tables_size"`
 }
