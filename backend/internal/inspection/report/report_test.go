@@ -278,6 +278,84 @@ func newReportTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
+// TestBuildDailyReportRepeatWindowBoundary repeat_days 窗口首日边界（纯函数
+// 口径）：窗口首日（报告日 - ReportRepeatWindow）当天出现的 finding 计入
+// repeat_days，首日再往前一天不计。
+func TestBuildDailyReportRepeatWindowBoundary(t *testing.T) {
+	date := reportDate(t)
+	dateStr := date.Format("2006-01-02")
+	fp := governance.Fingerprint("k-window-edge")
+	require.Len(t, fp, 32)
+
+	// 窗口首日（D-30）与窗口外一天（D-31）各一轮同一 finding。
+	items := []models.ItemResult{
+		item(models.SeverityCritical, "locks", "k-window-edge", "d", "a"),
+	}
+	results := []models.InspectionResult{
+		result(t, 1, "MySQL", date.AddDate(0, 0, -(ReportRepeatWindow+1)), 70, items),
+		result(t, 1, "MySQL", date.AddDate(0, 0, -ReportRepeatWindow), 70, items),
+		// 报告日当天复现（同 finding 进当天口径）。
+		result(t, 1, "MySQL", date.Add(-time.Hour), 70, items),
+	}
+
+	content := BuildDailyReport(dateStr, results, nil, nil, date)
+	require.Len(t, content.Instances, 1)
+	require.Len(t, content.Instances[0].TopRisks, 1)
+	// 窗口首日 D-30 + 报告日 D = 2 天（D-31 窗口外不计）。
+	assert.Equal(t, 2, content.Instances[0].TopRisks[0].RepeatDays)
+}
+
+// TestGenerateDailyReportRepeatWindowBoundary GenerateDailyReport 加载窗口
+// 首日边界：窗口首日（D-30）当天的巡检结果须被加载（否则 D-30 出现的
+// finding 在 repeat_days 中少计 1 天）。
+func TestGenerateDailyReportRepeatWindowBoundary(t *testing.T) {
+	db := newReportTestDB(t)
+	ctx := context.Background()
+	now := reportDate(t)
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+
+	items := []models.ItemResult{
+		{RuleID: "R", Severity: models.SeverityCritical, Category: "locks",
+			FindingKey: "k-window-edge", Detail: "d", Advice: "a"},
+	}
+	windowFirstDay := dayStart.AddDate(0, 0, -ReportRepeatWindow)
+	for _, startedAt := range []time.Time{
+		windowFirstDay.Add(time.Hour), // 窗口首日 D-30 01:00（历史轮）
+		dayStart.Add(3 * time.Hour),   // 报告日 D 03:00（当天轮）
+	} {
+		require.NoError(t, db.Create(&models.InspectionResult{
+			InstanceID: 1, DBType: "MySQL", Status: models.StatusCompleted,
+			StartedAt: startedAt, FinishedAt: startedAt.Add(time.Minute),
+			ItemsJSON: marshalReportItems(t, items),
+		}).Error)
+	}
+
+	content, err := GenerateDailyReportAt(ctx, db, now, now)
+	require.NoError(t, err)
+	require.Len(t, content.Instances, 1)
+	require.Len(t, content.Instances[0].TopRisks, 1)
+	// 加载窗口含首日 → repeat_days = 2（窗口首日 + 报告日）；
+	// 若窗口首日未加载则为 1（回归哨兵）。
+	assert.Equal(t, 2, content.Instances[0].TopRisks[0].RepeatDays)
+}
+
+// TestBuildDailyReportDBTypeDeterministic dbTypeOf 兜底取值确定性：实例
+// 清单缺行时按 (category, fingerprint) 字典序最小键取 db_type（多次调用
+// 结果一致，map 遍历序随机不影响）。
+func TestBuildDailyReportDBTypeDeterministic(t *testing.T) {
+	dayMap := map[findingKey]dayFinding{
+		{instanceID: 1, category: "locks", fingerprint: "b"}:  {dbType: "TiDB"},
+		{instanceID: 1, category: "locks", fingerprint: "a"}:  {dbType: "MySQL"},
+		{instanceID: 1, category: "memory", fingerprint: "c"}: {dbType: "PgSQL"},
+	}
+	first := dbTypeOf(dayMap)
+	assert.Equal(t, "MySQL", first) // category=locks 且 fingerprint "a" < "b"
+	for i := 0; i < 50; i++ {
+		assert.Equal(t, first, dbTypeOf(dayMap))
+	}
+	assert.Equal(t, "", dbTypeOf(nil))
+}
+
 // TestGenerateDailyReportUpsert 生成落库 + 同日重跑 UPSERT 覆盖幂等。
 func TestGenerateDailyReportUpsert(t *testing.T) {
 	db := newReportTestDB(t)

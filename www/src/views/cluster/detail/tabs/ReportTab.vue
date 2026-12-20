@@ -20,6 +20,22 @@
         description="巡检报告由定时任务每日凌晨 4 点生成当日汇总；启用巡检（config.inspection.enabled）并等待首轮巡检完成后，次日即可查看报告。"
       />
       <a-empty v-else-if="!loading && !report" description="暂无报告数据" />
+      <!-- 报告已生成但当日无任何巡检结果（区别于"尚未生成"） -->
+      <a-alert
+        v-else-if="reportDataEmpty"
+        type="info"
+        show-icon
+        message="当日无巡检数据（巡检未启用或无实例）"
+        description="报告已生成，但当日没有任何实例的巡检结果；请确认巡检已启用（config.inspection.enabled）且实例已接入平台。"
+      />
+      <!-- 报告有数据但本集群实例当日无巡检结果（集群口径过滤后为空） -->
+      <a-alert
+        v-else-if="scopedEmpty"
+        type="info"
+        show-icon
+        message="当日无本集群实例的巡检数据"
+        description="报告存在，但本集群接入的实例当日无巡检结果。"
+      />
 
       <template v-else-if="scopedReport">
         <!-- 全局 Top 待修复风险（open 状态，severity 降序 + repeat_days 降序） -->
@@ -124,6 +140,7 @@ defineOptions({ name: 'ClusterReportTab' })
 
 import { computed, onMounted, ref } from 'vue'
 import dayjs from 'dayjs'
+import { message } from 'ant-design-vue'
 import { GetInspectionReportApi } from '@/api/inspection'
 import SeverityBadge from '@/views/inspection/components/SeverityBadge.vue'
 import { formatTime } from '@/views/inspection/format'
@@ -149,6 +166,19 @@ const riskColumns = [
 ]
 
 const clusterScoped = computed(() => Boolean(props.instanceIds.length))
+
+// 报告为空：报告存在但当日无任何实例的巡检结果（区别于"尚未生成"404）。
+const reportDataEmpty = computed(
+  () => Boolean(report.value) && !(report.value?.instances || []).length,
+)
+
+// 集群口径过滤后为空：报告有数据，但本集群实例当日无巡检结果。
+const scopedEmpty = computed(
+  () =>
+    !reportDataEmpty.value &&
+    Boolean(scopedReport.value) &&
+    !(scopedReport.value?.instances || []).length,
+)
 
 // 集群口径过滤：按 instanceIds 过滤实例小节与全局 Top 风险
 const scopedReport = computed(() => {
@@ -184,16 +214,19 @@ async function fetchReport() {
   report.value = null
   try {
     const res = await GetInspectionReportApi({ date: selectedDate.value.format('YYYY-MM-DD') })
-    report.value = res?.data || null
+    // GetInspectionReportApi 走原生 axios：res.data 为响应体信封，内容在 .data
+    report.value = res?.data?.data || null
     if (!report.value) missing.value = true
   } catch (err) {
-    // 404 = 报告尚未生成（后端明确文案），渲染空态引导而非报错。
-    // reject 链路：拦截器 reject axios response（.status）→ get() 降为
-    // response body（.code=404），两处都兼容判断。
-    if (Number(err?.status) === 404 || Number(err?.code) === 404) {
+    const status = Number(err?.response?.status)
+    if (status === 404) {
+      // 404 = 报告尚未生成（常态）：渲染空态引导，不弹错误提示。
       missing.value = true
     } else {
+      // 400（date 非法）等其他错误：不走全局拦截器，此处按错误体 msg 提示
+      //（respond400/404 错误体字段为 msg）。
       missing.value = false
+      message.error(err?.response?.data?.msg || err?.response?.data?.message || '巡检报告查询失败')
     }
   } finally {
     loading.value = false

@@ -26,8 +26,17 @@ export const UpdateFindingSeverityApi = (data) => put('/api/v1/inspection/findin
 // findings 列表（风险治理；instance_ids 逗号分隔可按集群实例集合过滤）
 export const GetFindingsApi = (params) => get('/api/v1/inspection/findings', params)
 
-// 每日巡检报告（date 缺省今天；404 = 报告尚未生成，每日 04:00 生成）
-export const GetInspectionReportApi = (params) => get('/api/v1/inspection/report', params)
+// 每日巡检报告（date 缺省今天；404 = 报告尚未生成，每日 04:00 生成）：
+// 单独走 axios（同 RunInspectionApi 口径，携带 token）绕过 request.js
+// 全局拦截器——首次查询"报告未生成"是常态，由组件空态引导而非全局
+// 404 toast；400（非法日期）等错误由组件按 response.status 自行提示。
+export const GetInspectionReportApi = (params) => {
+  const userStore = useUserStore()
+  return axios.get('/api/v1/inspection/report', {
+    params,
+    headers: userStore?.token ? { Authorization: `JWT ${userStore.token}` } : {},
+  })
+}
 
 // 治理汇总计数
 export const GetGovernanceSummaryApi = (params) => get('/api/v1/inspection/governance/summary', params)

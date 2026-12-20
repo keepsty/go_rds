@@ -175,7 +175,8 @@ type dayFinding struct {
 
 // BuildDailyReport 生成某日报告内容（纯函数，离线可测）：
 //
-//   - results：报告日之前 ReportRepeatWindow 天起（含报告日）的巡检结果，
+//   - results：窗口（报告日往前 ReportRepeatWindow 天起，含窗口首日与
+//     报告日，共 ReportRepeatWindow+1 个日期）内的巡检结果，
 //     按 id 升序；函数内部按 StartedAt 日期拆"当天"与"窗口"两个口径：
 //     当天口径（实例清单/计数/Top 风险）取 StartedAt 落在 date 当天的
 //     结果拆平，窗口口径（repeat_days）取全窗口不同日期数；
@@ -316,12 +317,22 @@ func BuildDailyReport(date string, results []inspectionModels.InspectionResult, 
 }
 
 // dbTypeOf 从当天 finding 归组值取实例 db_type（结果行透传，实例清单
-// 缺行时兜底）。
+// 缺行时兜底）。map 遍历序随机，按 (category, fingerprint) 取字典序最小
+// 键——同一实例各结果行 db_type 一致，确定性取值只为输出稳定可测。
 func dbTypeOf(dayMap map[findingKey]dayFinding) string {
-	for _, v := range dayMap {
-		return v.dbType
+	var min findingKey
+	found := false
+	for k := range dayMap {
+		if !found || k.category < min.category ||
+			(k.category == min.category && k.fingerprint < min.fingerprint) {
+			min = k
+			found = true
+		}
 	}
-	return ""
+	if !found {
+		return ""
+	}
+	return dayMap[min].dbType
 }
 
 // firstNonEmpty 返回第一个非空串。
@@ -334,19 +345,29 @@ func firstNonEmpty(a, b string) string {
 
 // GenerateDailyReport 生成（或覆盖）date 当日的巡检报告并落库：
 //
-//  1. 加载窗口（报告日前 ReportRepeatWindow 天起、含报告日）内的巡检结果
-//     （BuildDailyReport 按日期拆当天/窗口两个口径）；
+//  1. 加载窗口（报告日往前 ReportRepeatWindow 天起，含窗口首日与报告日，
+//     与 RepeatDays 锚 generatedAt-ReportRepeatWindow 的日期窗口对齐——
+//     窗口首日 D-ReportRepeatWindow 当天的 finding 同样计入 repeat_days）
+//     内的巡检结果（BuildDailyReport 按日期拆当天/窗口两个口径）；
 //  2. 加载 insight_instances（hostname/db_type 映射）与 finding_status
 //     全量（open 判定 + override 生效；报告为每日一次的批任务，全表量级
 //     = finding 实体数，一次载入内存）；
 //  3. BuildDailyReport 生成内容，按 report_date UPSERT 落库（幂等）。
 func GenerateDailyReport(ctx context.Context, db *gorm.DB, date time.Time) (*ReportContent, error) {
+	return GenerateDailyReportAt(ctx, db, date, time.Now())
+}
+
+// GenerateDailyReportAt GenerateDailyReport 的可注入时钟版本（generatedAt
+// 作为 repeat_days 统计锚点，测试确定性用；生产走 time.Now()）。
+func GenerateDailyReportAt(ctx context.Context, db *gorm.DB, date, generatedAt time.Time) (*ReportContent, error) {
 	if db == nil {
 		return nil, gorm.ErrInvalidDB
 	}
 	dayStart := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, date.Location())
 	dayEnd := dayStart.AddDate(0, 0, 1)
-	windowStart := dayEnd.AddDate(0, 0, -ReportRepeatWindow)
+	// 窗口首日 = 报告日 - ReportRepeatWindow（与 RepeatDays 的
+	// now-ReportRepeatWindow 日期锚对齐，含首日当天）。
+	windowStart := dayStart.AddDate(0, 0, -ReportRepeatWindow)
 
 	results := make([]inspectionModels.InspectionResult, 0)
 	if err := db.WithContext(ctx).Model(&inspectionModels.InspectionResult{}).
@@ -379,7 +400,7 @@ func GenerateDailyReport(ctx context.Context, db *gorm.DB, date time.Time) (*Rep
 		}] = row
 	}
 
-	content := BuildDailyReport(dayStart.Format(dateLayout), results, meta, statuses, time.Now())
+	content := BuildDailyReport(dayStart.Format(dateLayout), results, meta, statuses, generatedAt)
 
 	data, err := json.Marshal(content)
 	if err != nil {
