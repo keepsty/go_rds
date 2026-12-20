@@ -4,6 +4,7 @@ import (
 	"github.com/keepsty/go_rds/internal/cluster/dao/mysql"
 	"github.com/keepsty/go_rds/internal/cluster/forms"
 	"github.com/keepsty/go_rds/internal/cluster/models"
+	"github.com/keepsty/go_rds/internal/global"
 )
 
 func GetClusters(pl *forms.ParamClusterList) (data []*models.ServiceGroupList, err error) {
@@ -18,7 +19,70 @@ func GetClusterByID(id int64) (data []*models.ServiceGroupDetail, err error) {
 
 func GetClusterInsByID(id int64) (data []*models.ServiceGroupInsDetail, err error) {
 	data, err = mysql.GetClusterInsByID(id)
+	if err != nil {
+		return
+	}
+	fillInsightInstanceID(data)
 	return
+}
+
+// fillInsightInstanceID 为集群实例列表填充平台实例 ID（insight_instances.id）。
+// 集群实例（database_instance+hosts，sqlx 体系）与慢查询 v2 数据（按
+// insight_instances.id 记录）是两套 ID 体系，这里按 hostname（回退 ip）+ port
+// 一次性批量 IN 查询平台实例后内存配对；匹配不到填 0（前端按"未接入平台"降级）。
+// 映射查询失败仅记日志并保持 0，不影响实例列表主流程。
+func fillInsightInstanceID(data []*models.ServiceGroupInsDetail) {
+	if len(data) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, len(data)*2)
+	hosts := make([]string, 0, len(data)*2)
+	for _, row := range data {
+		for _, h := range []string{row.Hostname, row.IP} {
+			if h == "" {
+				continue
+			}
+			if _, ok := seen[h]; ok {
+				continue
+			}
+			seen[h] = struct{}{}
+			hosts = append(hosts, h)
+		}
+	}
+	insRefs, err := mysql.GetInsightInstancesByHostnames(hosts)
+	if err != nil {
+		global.App.Log.Errorf("查询平台实例映射失败，集群实例将标记为未接入: %v", err)
+		return
+	}
+	for _, row := range data {
+		row.InsightInstanceID = matchInsightInstanceID(row.Hostname, row.IP, row.Port, insRefs)
+	}
+}
+
+// matchInsightInstanceID 按 hostname 优先、ip 回退 + port 精确匹配平台实例 ID，
+// 未命中返回 0。port 两端口语义一致：均为数据库服务端口。
+func matchInsightInstanceID(hostname, ip string, port int64, candidates []mysql.InsightInstanceRef) uint64 {
+	byHost := make(map[string][]mysql.InsightInstanceRef, len(candidates))
+	for _, c := range candidates {
+		byHost[c.Hostname] = append(byHost[c.Hostname], c)
+	}
+	lookup := func(host string) uint64 {
+		for _, c := range byHost[host] {
+			if int64(c.Port) == port {
+				return c.ID
+			}
+		}
+		return 0
+	}
+	if hostname != "" {
+		if id := lookup(hostname); id != 0 {
+			return id
+		}
+	}
+	if ip != "" {
+		return lookup(ip)
+	}
+	return 0
 }
 
 func GetClusterDBSByID(id int64) (data []*models.ServiceGroupDBsDetail, err error) {
@@ -93,4 +157,16 @@ func GetClusterProxyDetailBySGID(id int64) (data []*models.ServiceGroupProxyDeta
 func GetClusterProxyHostInfoBySGID(id int64) (data []*models.ProxyHostInfoDetail, err error) {
 	data, err = mysql.GetClusterProxyHostInfoBySGID(id)
 	return
+}
+
+func CreateCluster(c *forms.CreateClusterForm) (int64, error) {
+	return mysql.CreateCluster(c)
+}
+
+func UpdateCluster(id int64, c *forms.UpdateClusterForm) error {
+	return mysql.UpdateCluster(id, c)
+}
+
+func DeleteCluster(id int64) error {
+	return mysql.DeleteCluster(id)
 }

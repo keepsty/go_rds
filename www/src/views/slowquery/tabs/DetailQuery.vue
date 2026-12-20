@@ -10,6 +10,17 @@
             style="width: 110px"
           />
         </a-form-item>
+        <a-form-item v-if="instances.length" label="实例">
+          <a-select
+            v-model:value="instanceFilter"
+            :options="instanceOptions"
+            placeholder="全部实例"
+            style="width: 160px"
+            allowClear
+            show-search
+            option-filter-prop="label"
+          />
+        </a-form-item>
         <a-form-item label="时间范围">
           <a-space direction="vertical" :size="4">
             <a-range-picker
@@ -219,6 +230,29 @@ const props = defineProps({
     type: Object,
     default: null,
   },
+  // 集群详情嵌入时的实例过滤（数组，非空时全部 v2 请求携带 instance_ids）
+  instanceIds: {
+    type: Array,
+    default: null,
+  },
+  // 集群详情嵌入时的实例下拉数据源 [{ id, hostname }]
+  instances: {
+    type: Array,
+    default: () => [],
+  },
+})
+
+// 独立页面无实例上下文：instanceIds 为空时不携带 instance_ids（全局视图）
+const instanceFilter = ref(null)
+
+const instanceOptions = computed(() =>
+  props.instances.map((item) => ({ value: item.id, label: item.hostname || `#${item.id}` })),
+)
+
+// 生效的实例过滤：指定实例时只看该实例，否则整个集群范围
+const effectiveInstanceIds = computed(() => {
+  if (instanceFilter.value) return [instanceFilter.value]
+  return props.instanceIds || []
 })
 
 const columns = [
@@ -285,6 +319,9 @@ const buildParams = () => {
     page_size: pagination.pageSize,
     page: pagination.current,
   }
+  if (effectiveInstanceIds.value.length) {
+    params.instance_ids = effectiveInstanceIds.value.join(',')
+  }
   if (timeRange.value && timeRange.value.length === 2) {
     params.start = fmtRange(timeRange.value[0])
     params.end = fmtRange(timeRange.value[1])
@@ -346,6 +383,7 @@ const handleReset = () => {
   filters.digest = ''
   filters.min_query_time_us = null
   filters.keyword = ''
+  instanceFilter.value = null
   timeRange.value = [dayjs().subtract(1, 'hour'), dayjs()]
   pagination.current = 1
   fetchData()
@@ -441,6 +479,9 @@ watch(
     filters.user = ''
     filters.db = ''
     filters.min_query_time_us = null
+    // Digest 排行透传的实例筛选：跳转后保持与排行页一致的实例范围
+    //（选中实例时 instance_ids 收窄为该单实例）
+    instanceFilter.value = val.instanceFilter || null
     if (val.start && val.end) {
       timeRange.value = [dayjs(val.start), dayjs(val.end)]
     }

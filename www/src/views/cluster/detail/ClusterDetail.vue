@@ -37,6 +37,30 @@
         <a-tab-pane key="proxysql" tab="中间件管理">
           <ProxySQLList :sg-id="sgId" />
         </a-tab-pane>
+        <a-tab-pane key="slowquery" tab="慢查询">
+          <a-spin v-if="instancesLoading" />
+          <!-- 加载失败与"暂无实例"区分：错误提示 + 重试 -->
+          <div v-else-if="instancesError" class="instances-error">
+            <a-alert
+              type="error"
+              show-icon
+              message="集群实例加载失败"
+              description="无法建立实例与平台实例的映射，慢查询数据暂不可用。"
+            />
+            <a-button type="primary" @click="getClusterInstances">重试</a-button>
+          </div>
+          <ClusterSlowQueryPanel
+            v-else-if="clusterInstanceIds.length"
+            :instance-ids="clusterInstanceIds"
+            :instances="panelInstances"
+          />
+          <!-- 集群有实例但均未接入平台实例（insight_instance_id=0） -->
+          <a-empty
+            v-else-if="clusterInstances.length"
+            description="集群实例均未接入平台实例（insight_instances），暂无法查看慢查询数据"
+          />
+          <a-empty v-else description="该集群暂无实例" />
+        </a-tab-pane>
       </a-tabs>
     </a-card>
   </div>
@@ -45,12 +69,13 @@
 <script setup>
 defineOptions({ name: 'ClusterDetailView' })
 
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { GetClusterDetailApi } from '@/api/cluster'
+import { GetClusterDetailApi, GetClusterInstancesApi } from '@/api/cluster'
 import InstanceList from './components/InstanceList.vue'
 import DatabaseList from './components/DatabaseList.vue'
 import ProxySQLList from './components/ProxySQLList.vue'
+import ClusterSlowQueryPanel from './components/SlowQueryPanel.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -94,12 +119,53 @@ async function getClusterDetail() {
   }
 }
 
+// 集群实例清单：慢查询页签的实例过滤范围与下拉数据源
+const clusterInstances = ref([])
+const instancesLoading = ref(false)
+const instancesError = ref(false)
+
+// ID 域归一：后端已按 hostname/ip + port 映射出 insight_instance_id（0=未接入）。
+// instanceIds 与 instances 两个 prop 必须同 ID 域（insight_instances.id），
+// 否则下拉选中与请求过滤错位；未接入的行保留在 instances 中（id=0、linked=false）
+// 供面板标注"未接入"，但不进入 instanceIds。
+const clusterInstanceIds = computed(() =>
+  clusterInstances.value
+    .filter((item) => item.insight_instance_id > 0)
+    .map((item) => item.insight_instance_id)
+)
+
+// 面板下拉数据源：统一转换到平台实例 ID 域；未接入行 id=0、linked=false，
+// 由面板负责禁用/标注，防止选中一个不存在的 instance_id
+const panelInstances = computed(() =>
+  clusterInstances.value.map((item) => ({
+    id: item.insight_instance_id || 0,
+    hostname: item.hostname || item.ip,
+    port: item.port,
+    linked: Boolean(item.insight_instance_id),
+  }))
+)
+
+async function getClusterInstances() {
+  instancesLoading.value = true
+  instancesError.value = false
+  try {
+    const res = await GetClusterInstancesApi(sgId.value)
+    clusterInstances.value = res.data || []
+  } catch {
+    clusterInstances.value = []
+    instancesError.value = true
+  } finally {
+    instancesLoading.value = false
+  }
+}
+
 function goBack() {
   router.push({ name: 'cluster.list' })
 }
 
 onMounted(() => {
   getClusterDetail()
+  getClusterInstances()
 })
 </script>
 
@@ -112,5 +178,12 @@ onMounted(() => {
 
 .detail-tabs :deep(.ant-tabs-nav) {
   margin-bottom: 10px;
+}
+
+.instances-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
 }
 </style>

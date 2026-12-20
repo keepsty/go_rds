@@ -10,6 +10,17 @@
             style="width: 110px"
           />
         </a-form-item>
+        <a-form-item v-if="instances.length" label="实例">
+          <a-select
+            v-model:value="instanceFilter"
+            :options="instanceOptions"
+            placeholder="全部实例"
+            style="width: 160px"
+            allowClear
+            show-search
+            option-filter-prop="label"
+          />
+        </a-form-item>
         <a-form-item label="时间范围">
           <a-range-picker
             v-model:value="timeRange"
@@ -130,7 +141,38 @@ import {
 
 defineOptions({ name: 'SlowQueryV2DigestRank' })
 
+const props = defineProps({
+  // 集群详情嵌入时的实例过滤（数组，非空时请求携带 instance_ids）
+  instanceIds: {
+    type: Array,
+    default: null,
+  },
+  // 集群详情嵌入时的实例下拉数据源 [{ id, hostname }]
+  instances: {
+    type: Array,
+    default: () => [],
+  },
+})
+
 const emit = defineEmits(['view-detail'])
+
+const instanceFilter = ref(null)
+
+const instanceOptions = computed(() =>
+  props.instances.map((item) => ({
+    value: item.id,
+    label:
+      item.linked === false
+        ? `${item.hostname || `#${item.id}`}（未接入）`
+        : item.hostname || `#${item.id}`,
+    disabled: item.linked === false,
+  }))
+)
+
+const effectiveInstanceIds = computed(() => {
+  if (instanceFilter.value) return [instanceFilter.value]
+  return props.instanceIds || []
+})
 
 const columns = [
   { title: '排名', dataIndex: 'rank', key: 'rank', width: 70 },
@@ -201,6 +243,9 @@ const buildParams = () => {
     metric: filters.metric,
     limit: filters.limit,
   }
+  if (effectiveInstanceIds.value.length) {
+    params.instance_ids = effectiveInstanceIds.value.join(',')
+  }
   if (timeRange.value && timeRange.value.length === 2) {
     params.start = dayjs(timeRange.value[0]).format('YYYY-MM-DD HH:mm:ss')
     params.end = dayjs(timeRange.value[1]).format('YYYY-MM-DD HH:mm:ss')
@@ -239,17 +284,20 @@ const handleReset = () => {
   filters.metric = 'total_time'
   filters.limit = 20
   filters.min_count = null
+  instanceFilter.value = null
   timeRange.value = [dayjs().subtract(1, 'hour'), dayjs()]
   fetchData()
 }
 
-// 跳转明细页签并预填 digest + 时间范围
+// 跳转明细页签并预填 digest + 时间范围 + 实例筛选；
+// instanceFilter 透传给 DetailQuery preset，保持"看到的范围 = 跳转后的范围"
 const goDetail = (record) => {
   if (!timeRange.value || timeRange.value.length !== 2) return
   emit('view-detail', {
     digest: record.digest,
     start: dayjs(timeRange.value[0]).format('YYYY-MM-DD HH:mm:ss'),
     end: dayjs(timeRange.value[1]).format('YYYY-MM-DD HH:mm:ss'),
+    instanceFilter: instanceFilter.value,
   })
 }
 

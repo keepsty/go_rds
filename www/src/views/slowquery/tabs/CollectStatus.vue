@@ -28,7 +28,7 @@
       <a-table
         v-else
         size="middle"
-        :columns="columns"
+        :columns="tableColumns"
         :row-key="(record) => `${record.instance_id}-${record.db_type}`"
         :data-source="filteredItems"
         :pagination="false"
@@ -36,7 +36,13 @@
         :scroll="{ x: 1100 }"
       >
         <template #bodyCell="{ column, record }">
-          <template v-if="column.key === 'db_type'">
+          <template v-if="column.key === 'instance_id'">
+            {{ record.instance_id }}
+            <span v-if="hostnameMap[record.instance_id]" class="hostname-text">
+              （{{ hostnameMap[record.instance_id] }}）
+            </span>
+          </template>
+          <template v-else-if="column.key === 'db_type'">
             <a-tag :color="dbTypeColorMap[record.db_type] || 'default'">{{ record.db_type }}</a-tag>
           </template>
           <template v-else-if="column.key === 'status'">
@@ -72,7 +78,20 @@ import { dbTypeColorMap, formatNumber, formatTime } from '../format'
 
 defineOptions({ name: 'SlowQueryV2CollectStatus' })
 
-const columns = [
+const props = defineProps({
+  // 集群详情嵌入时的实例过滤（数组，非空时请求携带 instance_ids）
+  instanceIds: {
+    type: Array,
+    default: null,
+  },
+  // 集群详情嵌入时的实例数据源 [{ id, hostname }]，用于展示实例主机名
+  instances: {
+    type: Array,
+    default: () => [],
+  },
+})
+
+const baseColumns = [
   { title: '实例ID', dataIndex: 'instance_id', key: 'instance_id', width: 90 },
   { title: '库类型', dataIndex: 'db_type', key: 'db_type', width: 100 },
   { title: '状态', dataIndex: 'status', key: 'status', width: 120 },
@@ -81,6 +100,23 @@ const columns = [
   { title: '行数', dataIndex: 'rows', key: 'rows', width: 110 },
   { title: '说明', dataIndex: 'message', key: 'message', ellipsis: true },
 ]
+
+// 嵌入集群详情且提供实例数据时，实例ID列宽放开以容纳主机名
+const tableColumns = computed(() => {
+  if (!props.instances.length) return baseColumns
+  return baseColumns.map((col) =>
+    col.key === 'instance_id' ? { ...col, width: 220 } : col,
+  )
+})
+
+// instance_id -> hostname 映射
+const hostnameMap = computed(() => {
+  const map = {}
+  for (const item of props.instances) {
+    map[item.id] = item.hostname
+  }
+  return map
+})
 
 const statusOptions = [
   { value: 'ok', label: '正常' },
@@ -110,7 +146,11 @@ const filteredItems = computed(() =>
 
 const fetchData = async () => {
   loading.value = true
-  const res = await GetSlowQueryV2CollectStatusApi().catch(() => {})
+  const params = {}
+  if (props.instanceIds && props.instanceIds.length) {
+    params.instance_ids = props.instanceIds.join(',')
+  }
+  const res = await GetSlowQueryV2CollectStatusApi(params).catch(() => {})
   if (res && res.data) {
     items.value = res.data.items || []
   } else {
@@ -142,5 +182,10 @@ onMounted(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: bottom;
+}
+
+.hostname-text {
+  color: #6b7280;
+  font-size: 0.75rem;
 }
 </style>

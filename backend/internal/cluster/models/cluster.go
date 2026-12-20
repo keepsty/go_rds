@@ -98,6 +98,9 @@ type ServiceGroupInsDetail struct {
 	HostInfo     string    `json:"host_info" db:"host_info"`
 	MysqlVersion string    `json:"mysql_version" db:"mysql_version"`
 	IP           string    `json:"ip" db:"ip"`
+	// 平台实例（insight_instances）关联 ID，0=未接入平台。
+	// 由服务层按 hostname/ip + port 批量匹配填充，不在 SQL 中查询。
+	InsightInstanceID uint64 `json:"insight_instance_id" db:"insight_instance_id"`
 }
 
 type InstanceDetail struct {

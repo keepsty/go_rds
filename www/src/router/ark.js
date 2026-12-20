@@ -50,7 +50,11 @@ export const asyncRoutes = [
       DAS,
       INSPECTION,
       ORDERS,
-      SLOWQUERY,
+      // 慢查询已迁移为集群详情页签：路由保留兼容旧链接，菜单不再展示
+      {
+        ...SLOWQUERY,
+        meta: { ...SLOWQUERY.meta, hidden: true },
+      },
     ],
   },
 ]

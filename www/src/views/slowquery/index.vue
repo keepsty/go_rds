@@ -1,61 +1,27 @@
 <template>
   <div class="gi-page-shell slowquery-page">
-    <a-tabs v-model:active-key="activeTab" class="slowquery-tabs">
-      <!-- 明细查询（默认） -->
-      <a-tab-pane key="detail" tab="明细查询">
-        <DetailQuery :preset="detailPreset" />
-      </a-tab-pane>
-
-      <!-- Digest 排行 -->
-      <a-tab-pane key="digest" tab="Digest 排行">
-        <DigestRank @view-detail="handleViewDetail" />
-      </a-tab-pane>
-
-      <!-- 趋势分析 -->
-      <a-tab-pane key="trend" tab="趋势分析">
-        <TrendAnalysis />
-      </a-tab-pane>
-
-      <!-- 采集状态 -->
-      <a-tab-pane key="collect" tab="采集状态">
-        <CollectStatus />
-      </a-tab-pane>
-
-      <!-- Redis 慢查询（阶段 D 链路保留） -->
-      <a-tab-pane key="redis" tab="Redis 慢查询">
-        <RedisLegacy />
-      </a-tab-pane>
-    </a-tabs>
+    <a-result
+      status="info"
+      title="慢查询分析已迁移至集群详情"
+      sub-title="慢查询视图已按集群维度整合，请从集群详情页的「慢查询」页签查看对应集群的慢查询数据。"
+    >
+      <template #extra>
+        <a-button type="primary" @click="goClusterList">前往集群列表</a-button>
+      </template>
+    </a-result>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
-import CollectStatus from './tabs/CollectStatus.vue'
-import DetailQuery from './tabs/DetailQuery.vue'
-import DigestRank from './tabs/DigestRank.vue'
-import RedisLegacy from './tabs/RedisLegacy.vue'
-import TrendAnalysis from './tabs/TrendAnalysis.vue'
-
 defineOptions({ name: 'SlowQueryView' })
 
-const activeTab = ref('detail')
+import { useRouter } from 'vue-router'
 
-// Digest 排行 -> 明细查询 的跳转预填
-const detailPreset = ref(null)
+const router = useRouter()
 
-const handleViewDetail = (payload) => {
-  detailPreset.value = { ...payload, ts: Date.now() }
-  activeTab.value = 'detail'
+// 独立慢查询菜单已下线（路由保留兼容旧链接），
+// 慢查询视图按集群实例过滤，需从集群详情页进入以获取实例上下文
+const goClusterList = () => {
+  router.push({ name: 'cluster.list' })
 }
 </script>
-
-<style scoped>
-.slowquery-tabs {
-  height: 100%;
-}
-
-.slowquery-tabs :deep(.ant-tabs-content) {
-  height: 100%;
-}
-</style>

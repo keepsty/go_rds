@@ -1,6 +1,10 @@
 package mysql
 
 import (
+	"fmt"
+
+	"github.com/jmoiron/sqlx"
+
 	"github.com/keepsty/go_rds/internal/cluster/forms"
 	"github.com/keepsty/go_rds/internal/cluster/models"
 )
@@ -74,6 +78,35 @@ func GetClusterInsByID(id int64) (data []*models.ServiceGroupInsDetail, err erro
 		where dsg.id=?`
 	err = db.Select(&data, sqlStr, id)
 	return
+}
+
+// InsightInstanceRef 平台实例表（insight_instances）只读引用字段。
+// 跨模块只读说明：insight_instances 由 common/gorm 体系（bootstrap 自动迁移）维护，
+// 本模块通过 sqlx 直连同一业务库（见 dao.go Init，二者共用 config.database）。
+// 此处仅做只读查询用于建立集群实例 -> 平台实例的 ID 映射，不引入对 gorm 全局
+// DB 的依赖，也不做任何写操作；若后续平台实例结构变化，只需同步调整本查询。
+type InsightInstanceRef struct {
+	ID       uint64 `db:"id"`
+	Hostname string `db:"hostname"`
+	Port     int    `db:"port"`
+}
+
+// GetInsightInstancesByHostnames 按 hostname 列表一次批量 IN 查询平台实例，
+// 供服务层内存配对，避免逐行查询（N+1）。
+func GetInsightInstancesByHostnames(hosts []string) ([]InsightInstanceRef, error) {
+	if len(hosts) == 0 {
+		return nil, nil
+	}
+	query, args, err := sqlx.In(`select id, hostname, port from insight_instances where hostname in (?)`, hosts)
+	if err != nil {
+		return nil, fmt.Errorf("构建平台实例查询失败: %w", err)
+	}
+	query = db.Rebind(query)
+	rows := make([]InsightInstanceRef, 0, len(hosts))
+	if err := db.Select(&rows, query, args...); err != nil {
+		return nil, fmt.Errorf("查询平台实例失败: %w", err)
+	}
+	return rows, nil
 }
 
 func GetDataCount(query string, param interface{}) (total int64, err error) {
@@ -197,4 +230,35 @@ func GetClusterProxyHostInfoBySGID(id int64) (data []*models.ProxyHostInfoDetail
 		where dp.servicegroup_id=ds.id and dp.id=dms.proxysql_id and ds.id=?`
 	err = db.Select(&data, sqlStr, id)
 	return
+}
+
+func CreateCluster(c *forms.CreateClusterForm) (int64, error) {
+	result, err := db.Exec(
+		`INSERT INTO database_servicegroup (prod_id, name, dba_user, rd_owner, service_level, environment, ha_type, middleware, dns_name, vip, cluster_description, peak_time)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ProdID, c.Name, c.DBAUser, c.RDOwner, c.ServiceLevel, c.Environment, c.HAType, c.Middleware,
+		c.DnsName, c.Vip, c.ClusterDescription, c.PeakTime,
+	)
+	if err != nil {
+		return 0, err
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("获取插入ID失败: %w", err)
+	}
+	return id, nil
+}
+
+func UpdateCluster(id int64, c *forms.UpdateClusterForm) error {
+	_, err := db.Exec(
+		`UPDATE database_servicegroup SET prod_id=?, name=?, dba_user=?, rd_owner=?, service_level=?, environment=?, ha_type=?, middleware=?, dns_name=?, vip=?, cluster_description=?, peak_time=? WHERE id=?`,
+		c.ProdID, c.Name, c.DBAUser, c.RDOwner, c.ServiceLevel, c.Environment, c.HAType, c.Middleware,
+		c.DnsName, c.Vip, c.ClusterDescription, c.PeakTime, id,
+	)
+	return err
+}
+
+func DeleteCluster(id int64) error {
+	_, err := db.Exec("DELETE FROM database_servicegroup WHERE id=?", id)
+	return err
 }
