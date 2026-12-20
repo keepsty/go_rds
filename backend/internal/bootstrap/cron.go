@@ -10,6 +10,8 @@ import (
 	dasTasks "github.com/keepsty/go_rds/internal/das/tasks"
 	inspectionAPI "github.com/keepsty/go_rds/internal/inspection/api"
 
+	clusterServices "github.com/keepsty/go_rds/internal/cluster/services"
+
 	"github.com/robfig/cron/v3"
 )
 
@@ -35,6 +37,7 @@ func InitializeCron() {
 		}
 
 		registerInspectionCron()
+		registerTablesSizeCron()
 		global.App.Cron.Start()
 	}()
 }
@@ -69,4 +72,33 @@ func registerInspectionCron() {
 		return
 	}
 	global.App.Log.Info("inspection cron registered:", spec)
+}
+
+// registerTablesSizeCron 注册库表数据量每日快照采集调度任务（GORDS 集群详情
+// CD1）。调度形态对齐巡检：单任务遍历全部状态正常实例，轮内互斥（Redis
+// SetNX）/有界并发/单实例超时由 cluster services.runTablesSizeRound 承担。
+//
+// 开关语义：config.tables_size.enabled=false（默认 false，需显式启用——采集
+// 会主动连接所有受管实例）时不注册任务；cron 空/非法取默认每日 2 点。
+func registerTablesSizeCron() {
+	cfg := global.App.Config.TablesSize
+	if !cfg.Enabled {
+		global.App.Log.Info("tables_size disabled, skip cron registration")
+		return
+	}
+
+	spec := strings.TrimSpace(cfg.Cron)
+	if spec == "" {
+		spec = clusterServices.TablesSizeDefaultCron
+	}
+
+	_, err := global.App.Cron.AddFunc(spec, func() {
+		global.App.Log.Info("Run TablesSizeCollection At:", time.Now())
+		clusterServices.RunTablesSizeCollection()
+	})
+	if err != nil {
+		global.App.Log.Error("register tables_size cron failed:", err)
+		return
+	}
+	global.App.Log.Info("tables_size cron registered:", spec)
 }

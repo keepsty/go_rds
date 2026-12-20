@@ -154,6 +154,29 @@ type Kafka struct {
 	LogDir  string   `mapstructure:"log_dir" json:"log_dir" yaml:"log_dir"`
 }
 
+// Monitor 集群监控配置（Grafana 嵌入跳转）。
+type Monitor struct {
+	// GrafanaBaseURL Grafana 基础地址（如 http://grafana.example.com:3000）；
+	// 空 = 未配置监控，监控接口返回空串（前端显示"未配置监控"）。
+	// 拼接方式：{grafana_base_url}/d/mysql-cluster/mysql-cluster?var-cluster={集群名}。
+	// Grafana 侧需允许 iframe 嵌入（配置 allow_embedding = true）。
+	GrafanaBaseURL string `mapstructure:"grafana_base_url" json:"grafana_base_url" yaml:"grafana_base_url"`
+}
+
+// TablesSize 库表数据量每日快照采集配置（GORDS 集群详情页"库表数据量"页签）。
+//
+// Enabled 默认 false（同 inspection 口径）：采集会主动连接所有受管实例执行
+// information_schema 查询，默认开启会改变现有部署行为，需显式 enabled: true。
+type TablesSize struct {
+	Enabled bool `mapstructure:"enabled" json:"enabled" yaml:"enabled"`
+	// Cron 调度表达式（robfig/cron 五段）；空取默认 "0 2 * * *"（每日 2 点）。
+	Cron string `mapstructure:"cron" json:"cron" yaml:"cron"`
+	// RetentionDays 快照保留天数；<=0 取默认 90，过期快照在每轮采集时顺带删除。
+	RetentionDays int `mapstructure:"retention_days" json:"retention_days" yaml:"retention_days"`
+	// TimeoutSeconds 单实例建连与 information_schema 查询超时秒数；<=0 取默认 10。
+	TimeoutSeconds int `mapstructure:"timeout_seconds" json:"timeout_seconds" yaml:"timeout_seconds"`
+}
+
 type Configuration struct {
 	App        App        `mapstructure:"app" json:"app" yaml:"app"`
 	Crontab    Crontab    `mapstructure:"crontab" json:"crontab" yaml:"crontab"`
@@ -167,4 +190,6 @@ type Configuration struct {
 	Kafka      Kafka      `mapstructure:"kafka" json:"kafka" yaml:"kafka"`
 	SlowQuery  SlowQuery  `mapstructure:"slowquery" json:"slowquery" yaml:"slowquery"`
 	Inspection Inspection `mapstructure:"inspection" json:"inspection" yaml:"inspection"`
+	Monitor    Monitor    `mapstructure:"monitor" json:"monitor" yaml:"monitor"`
+	TablesSize TablesSize `mapstructure:"tables_size" json:"tables_size" yaml:"tables_size"`
 }

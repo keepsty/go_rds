@@ -80,3 +80,15 @@ inspection:
     prometheus:
         pushgateway_url: "" # Prometheus Pushgateway 地址；空 = 禁用推送
         job_name: "db_inspector" # pushgateway job 名
+
+# 集群监控（Grafana 嵌入跳转）配置
+monitor:
+    grafana_base_url: "" # Grafana 基础地址（如 http://grafana.example.com:3000）；空 = 未配置监控，接口返回空串（前端显示"未配置监控"）。Grafana 侧需 allow_embedding = true
+
+# 库表数据量每日快照采集配置（GORDS 集群详情页"库表数据量"页签）
+# enabled 默认 false（同 inspection 口径）：采集会主动连接所有受管实例，需显式开启
+tables_size:
+    enabled: false # 整体开关，false 时不注册调度任务
+    cron: "0 2 * * *" # 调度表达式（五段），默认每日 2 点采集快照
+    retention_days: 90 # 快照保留天数，过期数据在每轮采集时顺带清理
+    timeout_seconds: 10 # 单实例建连与 information_schema 查询超时

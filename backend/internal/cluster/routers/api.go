@@ -16,8 +16,9 @@ func RegisterApiRoutes(cluster *gin.RouterGroup) {
 	cluster.GET("/clusters/database-detail/:id", views.GetClusterDBDetailByIDHandler)
 	cluster.GET("/clusters/proxysql/:id", views.GetClusterProxyListByIDHandler)
 
-	// SaltStack 自动化部署
-	cluster.POST("/clusters/addmysqlcluster", views.AddMySQLClusterHandler)
+	// 库表数据量快照与集群监控
+	cluster.GET("/clusters/tables-size/:id", views.GetClusterTablesSizeHandler)
+	cluster.GET("/clusters/monitor/:id", views.GetClusterMonitorHandler)
 
 	// 数据库查询与数据字典
 	cluster.GET("/clusters/dboptions/:username", views.GetDBsByClusterNameHandler)
@@ -27,6 +28,12 @@ func RegisterApiRoutes(cluster *gin.RouterGroup) {
 	cluster.POST("/clusters/db/query/datadict", views.ClusterGetDBDataDictHandler)
 	cluster.GET("/clusters/db/query/tableinfo", views.ClusterGetDBTableInfoHandler)
 	cluster.GET("/clusters/db/query/history", views.GetUserHistorySqlHandler)
+
+	// 集群增删改
+	cluster.POST("/clusters", views.CreateClusterHandler)
+	cluster.PUT("/clusters/:id", views.UpdateClusterHandler)
+	cluster.DELETE("/clusters/:id", views.DeleteClusterHandler)
+
 	// 备份管理
 	cluster.GET("/backup/configs", views.GetBackupConfigsView)
 	cluster.POST("/backup/configs", views.CreateBackupConfigView)
@@ -35,7 +42,10 @@ func RegisterApiRoutes(cluster *gin.RouterGroup) {
 	cluster.GET("/backup/tasks", views.GetBackupTasksView)
 	cluster.POST("/backup/tasks", views.CreateBackupTaskView)
 	cluster.PUT("/backup/tasks/:id/status", views.UpdateBackupTaskStatusView)
+	cluster.PUT("/backup/tasks/:id/enabled", views.UpdateBackupTaskEnabledView)
+	cluster.DELETE("/backup/tasks/:id", views.DeleteBackupTaskView)
 	cluster.GET("/backup/records", views.GetBackupRecordsView)
+	cluster.DELETE("/backup/records/:id", views.DeleteBackupRecordView)
 	// 备份模板
 	cluster.GET("/backup/templates", views.GetBackupTemplatesView)
 	cluster.POST("/backup/templates", views.CreateBackupTemplateView)

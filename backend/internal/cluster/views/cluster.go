@@ -120,3 +120,95 @@ func SetInstanceStatusByIDHandler(c *gin.Context) {
 	}
 	response.Success(c, data, "success")
 }
+
+// CreateClusterHandler 创建集群
+func CreateClusterHandler(c *gin.Context) {
+	var form forms.CreateClusterForm
+	if err := c.ShouldBindJSON(&form); err != nil {
+		handleValidationError(c, err)
+		return
+	}
+	id, err := services.CreateCluster(&form)
+	if err != nil {
+		response.Fail(c, err.Error())
+		return
+	}
+	response.Success(c, gin.H{"id": id}, "创建成功")
+}
+
+// UpdateClusterHandler 更新集群
+func UpdateClusterHandler(c *gin.Context) {
+	id, ok := parseInt64Param(c, "id")
+	if !ok {
+		return
+	}
+	var form forms.UpdateClusterForm
+	if err := c.ShouldBindJSON(&form); err != nil {
+		handleValidationError(c, err)
+		return
+	}
+	if err := services.UpdateCluster(id, &form); err != nil {
+		response.Fail(c, err.Error())
+		return
+	}
+	response.Success(c, nil, "更新成功")
+}
+
+// DeleteClusterHandler 删除集群
+func DeleteClusterHandler(c *gin.Context) {
+	id, ok := parseInt64Param(c, "id")
+	if !ok {
+		return
+	}
+	if err := services.DeleteCluster(id); err != nil {
+		response.Fail(c, err.Error())
+		return
+	}
+	response.Success(c, nil, "删除成功")
+}
+
+// ---------- 库表数据量快照 / 集群监控 ----------
+
+// GetClusterTablesSizeHandler 集群库表数据量与每日趋势（集群详情"库表数据量"页签）。
+// 入参 id=集群 servicegroup_id；days 为趋势回溯天数（默认 7，上限 90）。
+func GetClusterTablesSizeHandler(c *gin.Context) {
+	id, ok := parseInt64Param(c, "id")
+	if !ok {
+		return
+	}
+	var query struct {
+		Days int `form:"days"`
+	}
+	if err := c.ShouldBindQuery(&query); err != nil {
+		response.ValidateFail(c, "参数错误: days")
+		return
+	}
+	days := query.Days
+	if days <= 0 {
+		days = services.TablesSizeDefaultDays
+	}
+	if days > services.TablesSizeMaxDays {
+		days = services.TablesSizeMaxDays
+	}
+	data, err := services.GetClusterTablesSize(id, days)
+	if err != nil {
+		response.Fail(c, err.Error())
+		return
+	}
+	response.Success(c, data, "success")
+}
+
+// GetClusterMonitorHandler 集群监控（Grafana）跳转地址。
+// grafana_base_url 未配置时返回空串（前端显示"未配置监控"）。
+func GetClusterMonitorHandler(c *gin.Context) {
+	id, ok := parseInt64Param(c, "id")
+	if !ok {
+		return
+	}
+	grafanaURL, err := services.GetClusterMonitor(id)
+	if err != nil {
+		response.Fail(c, err.Error())
+		return
+	}
+	response.Success(c, gin.H{"grafana_url": grafanaURL}, "success")
+}
