@@ -1,20 +1,20 @@
 <template>
   <div class="results-tab">
     <PageTableSection>
-      <!-- 筛选与触发巡检 -->
+      <!-- 筛选与触发巡检（后端 results 端点 instance_id 必填） -->
       <a-form layout="inline" class="filter-form" @submit.prevent>
         <a-form-item label="实例ID">
           <a-input-number
             v-model:value="filters.instance_id"
             :min="1"
-            placeholder="实例 ID"
-            style="width: 140px"
+            placeholder="实例 ID（必填）"
+            style="width: 150px"
+            @pressEnter="handleSearch"
           />
         </a-form-item>
         <a-form-item>
           <a-space>
             <a-button type="primary" :loading="loading" @click="handleSearch">查询</a-button>
-            <a-button @click="handleReset">重置</a-button>
           </a-space>
         </a-form-item>
         <a-form-item label="触发巡检">
@@ -31,7 +31,7 @@
         </a-form-item>
       </a-form>
 
-      <!-- 结果列表 -->
+      <!-- 结果列表（分页信封：data 为数组、total 在顶层） -->
       <a-table
         size="middle"
         :columns="columns"
@@ -80,11 +80,11 @@
         type="info"
         show-icon
         message="暂无巡检结果"
-        description="可在上方输入实例 ID 触发一次巡检，完成后结果将展示在此处。"
+        description="请先输入实例 ID 后查询；也可在上方输入实例 ID 触发一次巡检，完成后结果将展示在此处。"
       />
     </PageTableSection>
 
-    <!-- 详情抽屉 -->
+    <!-- 详情抽屉（items 每行内联治理状态：status/severity_override/severity_overridden） -->
     <a-drawer
       v-model:open="detailOpen"
       :title="`巡检详情 #${detailResult.id || ''}`"
@@ -128,6 +128,12 @@
             <template v-if="column.key === 'severity'">
               <SeverityBadge :severity="record.severity" />
             </template>
+            <template v-else-if="column.key === 'effective_severity'">
+              <a-space :size="4">
+                <SeverityBadge :severity="record.effective_severity" />
+                <a-tag v-if="record.severity_overridden" color="purple">已覆盖</a-tag>
+              </a-space>
+            </template>
             <template v-else-if="column.key === 'value'">
               {{ formatText(record.value) }}
             </template>
@@ -144,7 +150,7 @@
                 <a-tooltip v-if="!isAdmin" title="处理操作需要管理员权限">
                   <a-select
                     size="small"
-                    :value="findingsStatus[record.fingerprint]?.status || 'open'"
+                    :value="record.status || 'open'"
                     :options="findingStatusOptions"
                     :disabled="true"
                     style="width: 100px"
@@ -153,7 +159,7 @@
                 <a-select
                   v-else
                   size="small"
-                  :value="findingsStatus[record.fingerprint]?.status || 'open'"
+                  :value="record.status || 'open'"
                   :options="findingStatusOptions"
                   style="width: 100px"
                   @change="(val) => handleUpdateStatus(record, val)"
@@ -166,17 +172,19 @@
                 <a-tooltip v-if="!isAdmin" title="级别调整需要管理员权限">
                   <a-select
                     size="small"
-                    :value="findingsStatus[record.fingerprint]?.severity_override || ''"
+                    :value="record.severity_overridden ? (record.severity_override || record.effective_severity || '') : undefined"
                     :options="severityAdjustOptions"
                     :disabled="true"
+                    placeholder="默认"
                     style="width: 130px"
                   />
                 </a-tooltip>
                 <a-select
                   v-else
                   size="small"
-                  :value="findingsStatus[record.fingerprint]?.severity_override || ''"
+                  :value="record.severity_overridden ? (record.severity_override || record.effective_severity || '') : undefined"
                   :options="severityAdjustOptions"
+                  placeholder="默认"
                   style="width: 130px"
                   @change="(val) => handleUpdateSeverity(record, val)"
                 />
@@ -192,7 +200,7 @@
 
 <script setup>
 import { message } from 'ant-design-vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import {
   GetInspectionResultDetailApi,
   GetInspectionResultsApi,
@@ -232,6 +240,7 @@ const columns = [
 
 const itemColumns = [
   { title: '级别', dataIndex: 'severity', key: 'severity', width: 90 },
+  { title: '有效级别', key: 'effective_severity', width: 150 },
   { title: '规则', dataIndex: 'rule_id', key: 'rule_id', width: 150, ellipsis: true },
   { title: '分类', dataIndex: 'category', key: 'category', width: 110, ellipsis: true },
   { title: '当前值', dataIndex: 'value', key: 'value', width: 110 },
@@ -254,8 +263,6 @@ const runInstanceId = ref(null)
 const tableData = ref([])
 const detailResult = ref({})
 const detailItems = ref([])
-// fingerprint -> { status, severity_override }
-const findingsStatus = ref({})
 
 const pagination = reactive({
   current: 1,
@@ -265,21 +272,24 @@ const pagination = reactive({
   showSizeChanger: true,
 })
 
-const buildParams = () => {
-  const params = {
+// 后端 ListResultsForm 的 instance_id 为 binding:required，必须先填实例 ID
+const fetchData = async () => {
+  if (!filters.instance_id) {
+    message.warning('请先输入实例 ID')
+    tableData.value = []
+    pagination.total = 0
+    return
+  }
+  loading.value = true
+  const res = await GetInspectionResultsApi({
+    instance_id: filters.instance_id,
     page: pagination.current,
     page_size: pagination.pageSize,
-  }
-  if (filters.instance_id) params.instance_id = filters.instance_id
-  return params
-}
-
-const fetchData = async () => {
-  loading.value = true
-  const res = await GetInspectionResultsApi(buildParams()).catch(() => {})
-  if (res && res.data) {
-    pagination.total = res.data.total || 0
-    tableData.value = res.data.items || []
+  }).catch(() => {})
+  // 分页信封（pkg/response PaginationResponse）：data 直接为数组，total 在顶层
+  if (res) {
+    pagination.total = res.total || 0
+    tableData.value = res.data || []
   } else {
     tableData.value = []
     pagination.total = 0
@@ -288,12 +298,6 @@ const fetchData = async () => {
 }
 
 const handleSearch = () => {
-  pagination.current = 1
-  fetchData()
-}
-
-const handleReset = () => {
-  filters.instance_id = null
   pagination.current = 1
   fetchData()
 }
@@ -320,6 +324,9 @@ const handleRun = async () => {
     }
     const data = body?.data || {}
     message.success(`巡检完成：得分 ${data.score ?? '-'}（共 ${data.item_count ?? 0} 项检查）`)
+    // 触发成功后联动查询该实例的最新结果
+    filters.instance_id = runInstanceId.value
+    pagination.current = 1
     fetchData()
   } catch (error) {
     const status = error?.response?.status
@@ -335,25 +342,24 @@ const handleRun = async () => {
   }
 }
 
-const itemRowKey = (record, index) => `${record.rule_id}-${record.fingerprint || 'nofp'}-${index}`
-
 // 行点击打开详情抽屉
 const customRow = (record) => ({
   style: { cursor: 'pointer' },
   onClick: () => showDetail(record),
 })
 
+const itemRowKey = (record, index) => `${record.rule_id}-${record.fingerprint || 'nofp'}-${index}`
+
 const showDetail = async (record) => {
   detailResult.value = { ...record }
   detailItems.value = []
-  findingsStatus.value = {}
   detailOpen.value = true
   detailLoading.value = true
   const res = await GetInspectionResultDetailApi(record.id).catch(() => {})
+  // 详情信封：{ result, items }，items 每行内联治理状态字段
   if (res && res.data) {
     detailResult.value = res.data.result || record
     detailItems.value = res.data.items || []
-    findingsStatus.value = res.data.findings_status || {}
   } else {
     message.warning('详情获取失败')
     detailOpen.value = false
@@ -371,39 +377,28 @@ const handleUpdateStatus = async (item, status) => {
   }).catch(() => {})
   if (res) {
     message.success('处理状态已更新')
-    findingsStatus.value = {
-      ...findingsStatus.value,
-      [item.fingerprint]: {
-        ...(findingsStatus.value[item.fingerprint] || {}),
-        status,
-      },
-    }
+    item.status = status
   }
 }
 
-// 调整 finding 告警级别（管理员；空 = 清除覆盖）
+// 调整 finding 告警级别（管理员；空 = 清除覆盖），成功后重拉详情取权威有效级别
 const handleUpdateSeverity = async (item, severity) => {
   const res = await UpdateFindingSeverityApi({
     instance_id: detailResult.value.instance_id,
     category: item.category,
     fingerprint: item.fingerprint,
-    severity,
+    severity_override: severity,
   }).catch(() => {})
   if (res) {
     message.success(severity ? '告警级别已覆盖' : '告警级别覆盖已清除')
-    findingsStatus.value = {
-      ...findingsStatus.value,
-      [item.fingerprint]: {
-        ...(findingsStatus.value[item.fingerprint] || {}),
-        severity_override: severity || null,
-      },
+    detailLoading.value = true
+    const detail = await GetInspectionResultDetailApi(detailResult.value.id).catch(() => {})
+    if (detail && detail.data) {
+      detailItems.value = detail.data.items || []
     }
+    detailLoading.value = false
   }
 }
-
-onMounted(() => {
-  fetchData()
-})
 </script>
 
 <style scoped>

@@ -9,7 +9,7 @@
     </div>
 
     <PageTableSection>
-      <!-- 筛选表单 -->
+      <!-- 筛选表单（后端 findings 端点仅支持 instance_id/days，其余为前端本地过滤） -->
       <a-form layout="inline" class="filter-form" @submit.prevent>
         <a-form-item label="实例ID">
           <a-input-number
@@ -17,12 +17,13 @@
             :min="1"
             placeholder="实例 ID"
             style="width: 130px"
+            @pressEnter="handleSearch"
           />
         </a-form-item>
         <a-form-item label="分类">
           <a-input
             v-model:value="filters.category"
-            placeholder="分类，如 config"
+            placeholder="分类过滤"
             style="width: 150px"
             allowClear
           />
@@ -53,19 +54,24 @@
         </a-form-item>
       </a-form>
 
-      <!-- findings 列表 -->
+      <!-- findings 列表（Success 信封：data 为数组，无 total，前端本地分页） -->
       <a-table
         size="middle"
         :columns="columns"
         :row-key="rowKey"
-        :data-source="tableData"
+        :data-source="filteredData"
         :loading="loading"
         :pagination="{ pageSize: 20, showSizeChanger: true, showTotal: (t) => `共 ${t} 条` }"
-        :scroll="{ x: 1300 }"
+        :scroll="{ x: 1200 }"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'instance_id'">
             {{ record.instance_id ?? '-' }}
+          </template>
+          <template v-else-if="column.key === 'fingerprint'">
+            <a-tooltip :title="record.fingerprint" placement="topLeft">
+              <span class="mono key-cell">{{ record.fingerprint || '-' }}</span>
+            </a-tooltip>
           </template>
           <template v-else-if="column.key === 'original_severity'">
             <SeverityBadge :severity="record.severity" />
@@ -76,24 +82,13 @@
               <a-tag v-if="isOverridden(record)" color="purple">已覆盖</a-tag>
             </a-space>
           </template>
-          <template v-else-if="column.key === 'finding_key'">
-            <a-tooltip :title="record.finding_key" placement="topLeft">
-              <span class="mono key-cell">{{ record.finding_key || '-' }}</span>
-            </a-tooltip>
-          </template>
-          <template v-else-if="column.key === 'value'">
-            {{ formatText(record.value) }}
-          </template>
-          <template v-else-if="column.key === 'threshold'">
-            {{ formatText(record.threshold) }}
+          <template v-else-if="column.key === 'repeat_days'">
+            {{ record.repeat_days ?? '-' }}
           </template>
           <template v-else-if="column.key === 'detail'">
             <a-tooltip :title="record.detail" placement="topLeft">
               <span class="detail-cell">{{ record.detail || '-' }}</span>
             </a-tooltip>
-          </template>
-          <template v-else-if="column.key === 'date'">
-            {{ formatTime(record.date) }}
           </template>
           <template v-else-if="column.key === 'status'">
             <a-select
@@ -101,7 +96,7 @@
               size="small"
               :value="record.status || 'open'"
               :options="findingStatusOptions"
-              style="width: 100px"
+              style="width: 110px"
               @change="(val) => handleUpdateStatus(record, val)"
             />
             <a-tag v-else :color="findingStatusMeta[record.status]?.color || 'default'">
@@ -112,7 +107,7 @@
             <a-tooltip v-if="!isAdmin" title="级别调整需要管理员权限">
               <a-select
                 size="small"
-                :value="record.severity_overridden ? (record.effective_severity || '') : undefined"
+                :value="record.severity_overridden ? (record.severity_override || record.effective_severity || '') : undefined"
                 :options="severityAdjustOptions"
                 :disabled="true"
                 placeholder="默认"
@@ -122,7 +117,7 @@
             <a-select
               v-else
               size="small"
-              :value="record.severity_overridden ? (record.effective_severity || '') : undefined"
+              :value="record.severity_overridden ? (record.severity_override || record.effective_severity || '') : undefined"
               :options="severityAdjustOptions"
               placeholder="默认"
               style="width: 120px"
@@ -150,8 +145,6 @@ import SeverityBadge from '../components/SeverityBadge.vue'
 import {
   findingStatusMeta,
   findingStatusOptions,
-  formatText,
-  formatTime,
   severityAdjustOptions,
 } from '../format'
 
@@ -163,14 +156,12 @@ const isAdmin = computed(() => userStore.is_superuser === true)
 const columns = [
   { title: '实例ID', dataIndex: 'instance_id', key: 'instance_id', width: 90 },
   { title: '分类', dataIndex: 'category', key: 'category', width: 110, ellipsis: true },
-  { title: '检查项', dataIndex: 'finding_key', key: 'finding_key', width: 180, ellipsis: true },
+  { title: '指纹', dataIndex: 'fingerprint', key: 'fingerprint', width: 160, ellipsis: true },
   { title: '原始级别', key: 'original_severity', width: 100 },
   { title: '有效级别', key: 'effective_severity', width: 150 },
-  { title: '处理状态', dataIndex: 'status', key: 'status', width: 120 },
-  { title: '当前值', dataIndex: 'value', key: 'value', width: 100 },
-  { title: '阈值', dataIndex: 'threshold', key: 'threshold', width: 100 },
+  { title: '处理状态', dataIndex: 'status', key: 'status', width: 130 },
+  { title: '重复天数', dataIndex: 'repeat_days', key: 'repeat_days', width: 90 },
   { title: '说明', dataIndex: 'detail', key: 'detail', ellipsis: true },
-  { title: '日期', dataIndex: 'date', key: 'date', width: 110 },
   { title: '调整级别', key: 'severity_action', width: 130 },
 ]
 
@@ -183,7 +174,7 @@ const severityFilterOptions = [
 const summaryCards = [
   { key: 'open', label: '待处理', cls: 'card-open' },
   { key: 'processing', label: '处理中', cls: 'card-processing' },
-  { key: 'resolved', label: '已修复', cls: 'card-resolved' },
+  { key: 'resolved', label: '已完成', cls: 'card-resolved' },
   { key: 'dismissed', label: '已忽略（误报+复核）', cls: 'card-dismissed' },
   { key: 'new_count', label: '新增', cls: 'card-new' },
   { key: 'fixed_count', label: '近期修复', cls: 'card-fixed' },
@@ -201,36 +192,30 @@ const filters = reactive({
 const tableData = ref([])
 const summary = ref({})
 
-const buildParams = () => {
+// 后端 ListFindingsForm 仅支持 instance_id/days；category/severity/status
+// 为前端本地过滤（severity 匹配有效级别）
+const fetchData = async () => {
+  loading.value = true
   const params = {}
   if (filters.instance_id) params.instance_id = filters.instance_id
-  if (filters.category) params.category = filters.category
-  if (filters.severity) params.severity = filters.severity
-  if (filters.status) params.status = filters.status
-  return params
+  const res = await GetFindingsApi(params).catch(() => {})
+  if (res) {
+    tableData.value = res.data || []
+  } else {
+    tableData.value = []
+  }
+  loading.value = false
 }
 
 const fetchSummary = async () => {
-  const params = buildParams()
-  delete params.severity
-  delete params.status
+  const params = {}
+  if (filters.instance_id) params.instance_id = filters.instance_id
   const res = await GetGovernanceSummaryApi(params).catch(() => {})
   if (res && res.data) {
     summary.value = res.data
   } else {
     summary.value = {}
   }
-}
-
-const fetchData = async () => {
-  loading.value = true
-  const res = await GetFindingsApi(buildParams()).catch(() => {})
-  if (res && res.data) {
-    tableData.value = res.data.items || []
-  } else {
-    tableData.value = []
-  }
-  loading.value = false
 }
 
 const refreshAll = () => {
@@ -253,6 +238,15 @@ const handleReset = () => {
 const rowKey = (record, index) =>
   `${record.instance_id}-${record.category}-${record.fingerprint}-${index}`
 
+const filteredData = computed(() =>
+  tableData.value.filter((row) => {
+    if (filters.category && row.category !== filters.category) return false
+    if (filters.severity && row.effective_severity !== filters.severity) return false
+    if (filters.status && (row.status || 'open') !== filters.status) return false
+    return true
+  }),
+)
+
 // 是否被覆盖：以后端返回的 severity_overridden 标记为准
 // （原始 severity 为五态、effective_severity 为治理三级，口径不同不可直接比较）
 const isOverridden = (record) => Boolean(record.severity_overridden)
@@ -272,20 +266,18 @@ const handleUpdateStatus = async (record, status) => {
   }
 }
 
-// 调整告警级别（管理员；空 = 清除覆盖），成功后本地同步覆盖标记与有效级别
+// 调整告警级别（管理员；severity_override 空 = 清除覆盖），
+// 成功后重拉列表与汇总，取权威 effective_severity
 const handleUpdateSeverity = async (record, severity) => {
   const res = await UpdateFindingSeverityApi({
     instance_id: record.instance_id,
     category: record.category,
     fingerprint: record.fingerprint,
-    severity,
+    severity_override: severity,
   }).catch(() => {})
   if (res) {
     message.success(severity ? '告警级别已覆盖' : '告警级别覆盖已清除')
-    // 覆盖清除后后端 severity_overridden=false，有效级别回落为原始级别
-    record.severity_overridden = Boolean(severity)
-    record.effective_severity = severity || record.severity
-    fetchSummary()
+    refreshAll()
   }
 }
 

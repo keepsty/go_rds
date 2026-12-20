@@ -5,18 +5,20 @@
         <a-button :loading="loading" @click="fetchData">刷新</a-button>
       </div>
 
+      <!-- 告警历史（分页信封：data 为数组、total 在顶层；行字段 created_at/id） -->
       <a-table
         size="middle"
         :columns="columns"
-        :row-key="rowKey"
+        row-key="id"
         :data-source="tableData"
         :loading="loading"
-        :pagination="{ pageSize: 20, showSizeChanger: true, showTotal: (t) => `共 ${t} 条` }"
+        :pagination="pagination"
         :scroll="{ x: 1100 }"
+        @change="handleTableChange"
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'time'">
-            {{ formatTime(record.time) }}
+            {{ formatTime(record.created_at) }}
           </template>
           <template v-else-if="column.key === 'instance_id'">
             {{ record.instance_id ?? '-' }}
@@ -45,7 +47,7 @@
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { GetInspectionAlertsApi } from '@/api/inspection'
 import PageTableSection from '@/components/patterns/PageTableSection.vue'
 import SeverityBadge from '../components/SeverityBadge.vue'
@@ -54,7 +56,7 @@ import { dbTypeColorMap, formatTime } from '../format'
 defineOptions({ name: 'InspectionAlertsTab' })
 
 const columns = [
-  { title: '时间', dataIndex: 'time', key: 'time', width: 160 },
+  { title: '时间', dataIndex: 'created_at', key: 'time', width: 160 },
   { title: '实例ID', dataIndex: 'instance_id', key: 'instance_id', width: 90 },
   { title: '库类型', dataIndex: 'db_type', key: 'db_type', width: 100 },
   { title: '分类', dataIndex: 'category', key: 'category', width: 120, ellipsis: true },
@@ -66,19 +68,35 @@ const columns = [
 const loading = ref(false)
 const tableData = ref([])
 
+const pagination = reactive({
+  current: 1,
+  pageSize: 20,
+  total: 0,
+  pageSizeOptions: ['10', '20', '50', '100'],
+  showSizeChanger: true,
+})
+
 const fetchData = async () => {
   loading.value = true
-  const res = await GetInspectionAlertsApi().catch(() => {})
-  if (res && res.data) {
-    tableData.value = res.data.items || []
+  const res = await GetInspectionAlertsApi({
+    page: pagination.current,
+    page_size: pagination.pageSize,
+  }).catch(() => {})
+  if (res) {
+    pagination.total = res.total || 0
+    tableData.value = res.data || []
   } else {
     tableData.value = []
+    pagination.total = 0
   }
   loading.value = false
 }
 
-const rowKey = (record, index) =>
-  `${record.time}-${record.instance_id}-${record.rule_id}-${index}`
+const handleTableChange = (pager) => {
+  pagination.current = pager.current
+  pagination.pageSize = pager.pageSize
+  fetchData()
+}
 
 onMounted(() => {
   fetchData()
