@@ -23,8 +23,11 @@ export const UpdateFindingStatusApi = (data) => put('/api/v1/inspection/findings
 // 调整 finding 告警级别（管理员；severity 空=清除覆盖）
 export const UpdateFindingSeverityApi = (data) => put('/api/v1/inspection/findings/severity', data)
 
-// findings 列表（风险治理）
+// findings 列表（风险治理；instance_ids 逗号分隔可按集群实例集合过滤）
 export const GetFindingsApi = (params) => get('/api/v1/inspection/findings', params)
+
+// 每日巡检报告（date 缺省今天；404 = 报告尚未生成，每日 04:00 生成）
+export const GetInspectionReportApi = (params) => get('/api/v1/inspection/report', params)
 
 // 治理汇总计数
 export const GetGovernanceSummaryApi = (params) => get('/api/v1/inspection/governance/summary', params)

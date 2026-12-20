@@ -3,17 +3,23 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"fmt"
+	"github.com/keepsty/go_rds/internal/global"
 	"github.com/keepsty/go_rds/internal/inspection/alert"
 	"github.com/keepsty/go_rds/internal/inspection/governance"
 	"github.com/keepsty/go_rds/internal/inspection/models"
+	"github.com/keepsty/go_rds/internal/inspection/report"
 
 	"github.com/keepsty/go_rds/internal/inspection/prom"
 
+	"github.com/gin-gonic/gin"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -52,6 +58,7 @@ func newTestDB(t *testing.T) *gorm.DB {
 		&governance.FindingStatus{},
 		&alert.InspectionAlert{},
 		&prom.PushState{},
+		&report.InspectionReport{},
 	))
 	// db_type/use_type 声明为 BLOB：EnumType.Scan 断言 []byte（MySQL 驱动
 	// 语义），SQLite 驱动对 TEXT 列返回 string 会 panic（且 panic 在 gorm
@@ -244,7 +251,7 @@ func TestListFindings(t *testing.T) {
 	// 另一实例的 finding（instanceID 过滤验证）。
 	seedResult(t, db, 2, now.AddDate(0, 0, -1), items)
 
-	rows, err := ListFindings(ctx, db, 0, now, 7)
+	rows, err := ListFindings(ctx, db, 0, nil, now, 7)
 	require.NoError(t, err)
 	require.Len(t, rows, 4) // 全实例口径：2 finding × 2 实例（按键归组，跨天合并）
 
@@ -280,7 +287,7 @@ func TestListFindings(t *testing.T) {
 		InstanceID: 1, Category: "slow_queries", Fingerprint: governance.Fingerprint("digest-1"),
 		Status: governance.StatusOpen, SeverityOverride: governance.OverrideWarning,
 	}))
-	rows, err = ListFindings(ctx, db, 0, now, 7)
+	rows, err = ListFindings(ctx, db, 0, nil, now, 7)
 	require.NoError(t, err)
 	for i := range rows {
 		if rows[i].Fingerprint == governance.Fingerprint("digest-1") && rows[i].InstanceID == 1 {
@@ -290,12 +297,114 @@ func TestListFindings(t *testing.T) {
 	}
 
 	// instanceID 过滤。
-	rows, err = ListFindings(ctx, db, 2, now, 7)
+	rows, err = ListFindings(ctx, db, 2, nil, now, 7)
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 	for _, r := range rows {
 		assert.Equal(t, uint(2), r.InstanceID)
 	}
+}
+
+// TestParseInstanceIDs 解析矩阵（对齐 slowquery/api 的同款模式）。
+func TestParseInstanceIDs(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []uint
+	}{
+		{"", nil},
+		{"   ", nil},
+		{"1", []uint{1}},
+		{"1,3,7", []uint{1, 3, 7}},
+		{" 1, 3 ,7 ", []uint{1, 3, 7}}, // 容忍空白
+		{"1,,3,", []uint{1, 3}},        // 容忍尾逗号/连续逗号
+	}
+	for _, c := range cases {
+		got, err := ParseInstanceIDs(c.in)
+		if err != nil {
+			t.Errorf("ParseInstanceIDs(%q) unexpected err: %v", c.in, err)
+			continue
+		}
+		if len(got) != len(c.want) {
+			t.Errorf("ParseInstanceIDs(%q) = %v, want %v", c.in, got, c.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Errorf("ParseInstanceIDs(%q) = %v, want %v", c.in, got, c.want)
+				break
+			}
+		}
+	}
+	for _, bad := range []string{"abc", "1,x", "-1", "1.5"} {
+		if _, err := ParseInstanceIDs(bad); err == nil {
+			t.Errorf("ParseInstanceIDs(%q) must fail", bad)
+		}
+	}
+}
+
+// TestListFindingsInstanceIDs 多实例过滤矩阵（集群页签口径：instance_ids
+// 逗号分隔集合过滤，空=全量）：
+//
+//	输入集合        期望口径
+//	nil/空          全部实例
+//	[1]             仅实例 1
+//	[1,2]           实例 1+2（并集，含去重语义）
+//	[99]            不存在的实例 → 空结果
+//	instance_id 与  集合优先（instance_ids 非空时忽略单值参数）
+//	instance_ids 并存
+func TestListFindingsInstanceIDs(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	items := []models.ItemResult{
+		{RuleID: "MYSQL-SLOW-002", Severity: models.SeverityCritical, Category: "slow_queries",
+			FindingKey: "digest-1", Detail: "slow"},
+	}
+	seedResult(t, db, 1, now.AddDate(0, 0, -1), items)
+	seedResult(t, db, 2, now.AddDate(0, 0, -1), items)
+	seedResult(t, db, 3, now.AddDate(0, 0, -1), items)
+
+	// 空/nil 集合 = 全量（3 实例 × 1 finding）。
+	rows, err := ListFindings(ctx, db, 0, nil, now, 7)
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+
+	// 单实例集合 == 单值参数语义。
+	rows, err = ListFindings(ctx, db, 0, []uint{2}, now, 7)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, uint(2), rows[0].InstanceID)
+
+	// 多实例集合：仅命中集合内实例。
+	rows, err = ListFindings(ctx, db, 0, []uint{1, 3}, now, 7)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	got := map[uint]bool{}
+	for _, r := range rows {
+		got[r.InstanceID] = true
+	}
+	assert.True(t, got[1] && got[3])
+	assert.False(t, got[2])
+
+	// 集合去重语义：重复 ID 不影响结果。
+	rows, err = ListFindings(ctx, db, 0, []uint{1, 1, 3}, now, 7)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+
+	// 集合优先：instance_ids 非空时忽略单值 instance_id。
+	rows, err = ListFindings(ctx, db, 1, []uint{2, 3}, now, 7)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, r := range rows {
+		assert.NotEqual(t, uint(1), r.InstanceID)
+	}
+
+	// 单值参数（instance_ids 为空时保持原口径）。
+	rows, err = ListFindings(ctx, db, 3, nil, now, 7)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, uint(3), rows[0].InstanceID)
 }
 
 func TestGetGovernanceSummary(t *testing.T) {
@@ -324,6 +433,54 @@ func TestGetGovernanceSummary(t *testing.T) {
 	assert.Equal(t, 1, summary.NewCount)
 	assert.Equal(t, 0, summary.FixedCount)
 	assert.Equal(t, GovernanceSummaryWindow, summary.WindowDays)
+}
+
+// TestReportViewContract 报告端点契约（httptest）：200 返回 content JSON
+// 结构、404 明确文案"报告尚未生成（每日 04:00 生成）"、400 date 非法。
+func TestReportViewContract(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	gin.SetMode(gin.TestMode)
+	oldApp := global.App
+	// response 信封写日志走 global.App.Log（成功/失败响应带 request_id
+	// 日志），测试注入独立 logger 防nil。
+	global.App = &global.Application{DB: db, Log: logrus.New()}
+	t.Cleanup(func() { global.App = oldApp })
+	r := gin.New()
+	r.GET("/api/v1/inspection/report", ReportView)
+	do := func(url string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, url, nil)
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// 未生成 → 404。
+	w := do("/api/v1/inspection/report?date=1999-01-01")
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	assert.Contains(t, w.Body.String(), "报告尚未生成（每日 04:00 生成）")
+
+	// date 非法 → 400 明确文案。
+	w = do("/api/v1/inspection/report?date=garbage")
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "date 参数非法")
+
+	// 生成当日报告后 → 200，响应体为 content JSON 契约字段。
+	_, err := report.GenerateDailyReport(ctx, db, now)
+	require.NoError(t, err)
+	w = do("/api/v1/inspection/report") // 缺省今天
+	assert.Equal(t, http.StatusOK, w.Code)
+	var body struct {
+		Code string               `json:"code"`
+		Data report.ReportContent `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal(t, "0000", body.Code) // 业务成功信封（pkg/response 口径）
+	assert.Equal(t, now.Format("2006-01-02"), body.Data.Date)
+	assert.NotNil(t, body.Data.Instances)
+	assert.NotNil(t, body.Data.GlobalTopRisks)
 }
 
 func TestListAlertHistory(t *testing.T) {

@@ -22,6 +22,7 @@ func Routers(r *gin.Engine) {
 		v1.GET("results", ListResultsView)
 		v1.GET("results/:id", GetResultView)
 		v1.GET("findings", ListFindingsView)
+		v1.GET("report", ReportView)
 		v1.GET("governance/summary", GovernanceSummaryView)
 		v1.GET("alerts", ListAlertsView)
 	}

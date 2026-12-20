@@ -16,6 +16,7 @@ import (
 	inspectionGovernance "github.com/keepsty/go_rds/internal/inspection/governance"
 	inspectionModels "github.com/keepsty/go_rds/internal/inspection/models"
 	inspectionProm "github.com/keepsty/go_rds/internal/inspection/prom"
+	inspectionReport "github.com/keepsty/go_rds/internal/inspection/report"
 	ordersModels "github.com/keepsty/go_rds/internal/orders/models"
 	usersModels "github.com/keepsty/go_rds/internal/users/models"
 
@@ -126,11 +127,12 @@ func initializeTables(db *gorm.DB) {
 		&ordersModels.InsightApprovalFlowUsers{},
 		&ordersModels.InsightOrderLogs{},
 		// inspection（GORDS 阶段 E / E4a 最小追加：巡检结果 + 治理状态 +
-		// 告警历史 + Prometheus 推送状态）
+		// 告警历史 + Prometheus 推送状态 + 每日报告）
 		&inspectionModels.InspectionResult{},
 		&inspectionGovernance.FindingStatus{},
 		&inspectionAlert.InspectionAlert{},
 		&inspectionProm.PushState{},
+		&inspectionReport.InspectionReport{},
 	)
 	if err != nil {
 		global.App.Log.Fatal("migrate table failed", err.Error())

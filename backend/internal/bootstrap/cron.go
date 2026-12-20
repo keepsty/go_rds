@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	commonTasks "github.com/keepsty/go_rds/internal/common/tasks"
 	dasTasks "github.com/keepsty/go_rds/internal/das/tasks"
 	inspectionAPI "github.com/keepsty/go_rds/internal/inspection/api"
+	inspectionReport "github.com/keepsty/go_rds/internal/inspection/report"
 
 	clusterServices "github.com/keepsty/go_rds/internal/cluster/services"
 
@@ -37,6 +39,7 @@ func InitializeCron() {
 		}
 
 		registerInspectionCron()
+		registerInspectionReportCron()
 		registerTablesSizeCron()
 		global.App.Cron.Start()
 	}()
@@ -72,6 +75,42 @@ func registerInspectionCron() {
 		return
 	}
 	global.App.Log.Info("inspection cron registered:", spec)
+}
+
+// registerInspectionReportCron 注册每日巡检报告生成任务（GORDS 阶段 E / E4
+// 报告，最小追加）。
+//
+// 开关语义：enabled 跟随 config.inspection.enabled（报告是巡检产出的下游
+// 消费端，巡检关闭时无数据可汇总，不单独设开关）。
+//
+// 时序依据（注释钉住，改动 cron 默认值时需复核）：正常巡检凌晨 1 点跑
+// （生产 config.inspection.cron），报告在凌晨 4 点生成
+// （config.inspection.report.cron，默认 report.DefaultCron = "0 4 * * *"）
+// ——3 小时余量确保汇总到"started_at 落在 date 当天"的已完成全量巡检结果；
+// 生成任务为幂等 UPSERT（同日重跑覆盖），启动后首次触发也可补当天报告。
+func registerInspectionReportCron() {
+	cfg := global.App.Config.Inspection
+	if !cfg.Enabled {
+		return // 跟随巡检开关（巡检关闭时已输出 skip 日志，此处静默）
+	}
+
+	spec := strings.TrimSpace(cfg.Report.Cron)
+	if spec == "" {
+		spec = inspectionReport.DefaultCron
+	}
+
+	_, err := global.App.Cron.AddFunc(spec, func() {
+		global.App.Log.Info("Run InspectionReport At:", time.Now())
+		if _, err := inspectionReport.GenerateDailyReport(context.Background(),
+			global.App.DB, time.Now()); err != nil {
+			global.App.Log.Error("generate inspection report failed:", err)
+		}
+	})
+	if err != nil {
+		global.App.Log.Error("register inspection report cron failed:", err)
+		return
+	}
+	global.App.Log.Info("inspection report cron registered:", spec)
 }
 
 // registerTablesSizeCron 注册库表数据量每日快照采集调度任务（GORDS 集群详情

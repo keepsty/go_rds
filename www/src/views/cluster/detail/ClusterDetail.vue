@@ -78,6 +78,41 @@
             <StatusCheckTab :instances="clusterInstances" />
           </InstanceGate>
         </a-tab-pane>
+        <a-tab-pane key="risk-list" tab="巡检风险">
+          <InstanceGate
+            :loading="instancesLoading"
+            :error="instancesError"
+            description="无法获取集群实例清单，巡检风险暂不可用。"
+            @retry="getClusterInstances"
+          >
+            <RiskListTab
+              v-if="clusterInstanceIds.length"
+              :instance-ids="clusterInstanceIds"
+              :instances="panelInstances"
+            />
+            <!-- 集群有实例但均未接入平台实例（insight_instance_id=0） -->
+            <a-empty
+              v-else-if="clusterInstances.length"
+              description="集群实例均未接入平台实例（insight_instances），暂无法查看巡检风险"
+            />
+            <a-empty v-else description="该集群暂无实例" />
+          </InstanceGate>
+        </a-tab-pane>
+        <a-tab-pane key="inspection-report" tab="巡检报告">
+          <InstanceGate
+            :loading="instancesLoading"
+            :error="instancesError"
+            description="无法获取集群实例清单，巡检报告暂不可用。"
+            @retry="getClusterInstances"
+          >
+            <ReportTab v-if="clusterInstanceIds.length" :instance-ids="clusterInstanceIds" />
+            <a-empty
+              v-else-if="clusterInstances.length"
+              description="集群实例均未接入平台实例（insight_instances），暂无法按集群查看巡检报告"
+            />
+            <a-empty v-else description="该集群暂无实例" />
+          </InstanceGate>
+        </a-tab-pane>
         <a-tab-pane key="monitor" tab="集群监控">
           <MonitorTab :sg-id="sgId" />
         </a-tab-pane>
@@ -107,6 +142,8 @@ import TablesSizeTab from './tabs/TablesSizeTab.vue'
 import HATopologyTab from './tabs/HATopologyTab.vue'
 import StatusCheckTab from './tabs/StatusCheckTab.vue'
 import MonitorTab from './tabs/MonitorTab.vue'
+import RiskListTab from './tabs/RiskListTab.vue'
+import ReportTab from './tabs/ReportTab.vue'
 
 const route = useRoute()
 const router = useRouter()

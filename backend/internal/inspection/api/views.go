@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/keepsty/go_rds/internal/inspection/governance"
+	"github.com/keepsty/go_rds/internal/inspection/report"
 	"github.com/keepsty/go_rds/middleware"
 	"github.com/keepsty/go_rds/pkg/response"
 
@@ -35,6 +36,14 @@ func respond429(c *gin.Context, msg string) {
 func respond400(c *gin.Context, msg string) {
 	c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
 		"code": 400, "msg": msg, "data": nil, "request_id": requestid.Get(c),
+	})
+}
+
+// respond404 资源不存在（与 respond400/409/429 同风格；报告查询用于
+// "报告尚未生成"空态文案区分）。
+func respond404(c *gin.Context, msg string) {
+	c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+		"code": 404, "msg": msg, "data": nil, "request_id": requestid.Get(c),
 	})
 }
 
@@ -128,14 +137,22 @@ func GetResultView(c *gin.Context) {
 }
 
 // ListFindingsView GET /api/v1/inspection/findings 治理列表。
+//
+// 实例过滤两级口径：instance_ids 逗号分隔集合（集群页签）优先；
+// 非法值返回 HTTP 400 明确文案（对齐 slowquery ParseInstanceIDs 模式）。
 func ListFindingsView(c *gin.Context) {
 	var form ListFindingsForm
 	if err := BindForm(c, &form); err != nil {
 		response.ValidateFail(c, err.Error())
 		return
 	}
+	instanceIDs, err := ParseInstanceIDs(form.InstanceIDs)
+	if err != nil {
+		respond400(c, err.Error())
+		return
+	}
 	rows, err := ListFindings(c.Request.Context(), globalDB(),
-		form.InstanceID, time.Now(), form.Days)
+		form.InstanceID, instanceIDs, time.Now(), form.Days)
 	if err != nil {
 		response.Fail(c, err.Error())
 		return
@@ -229,6 +246,29 @@ func UpdateFindingSeverityView(c *gin.Context) {
 		return
 	}
 	response.Success(c, nil, "success")
+}
+
+// ReportView GET /api/v1/inspection/report?date=YYYY-MM-DD 每日巡检报告。
+//
+// 契约：date 缺省今天（本地时区）；报告不存在返回 HTTP 404 + 明确文案
+// "报告尚未生成（每日 04:00 生成）"（前端据此渲染空态引导）；date 非法
+// 返回 HTTP 400。响应体为 report.ReportContent（content JSON 原样）。
+func ReportView(c *gin.Context) {
+	date, err := report.ParseReportDate(c.Query("date"), time.Now())
+	if err != nil {
+		respond400(c, err.Error())
+		return
+	}
+	content, err := report.GetReport(c.Request.Context(), globalDB(), date)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			respond404(c, "报告尚未生成（每日 04:00 生成）")
+			return
+		}
+		response.Fail(c, err.Error())
+		return
+	}
+	response.Success(c, content, "success")
 }
 
 // currentUserName 从 JWT claims 取用户名（复用 middleware 统一实现，

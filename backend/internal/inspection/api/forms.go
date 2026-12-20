@@ -10,7 +10,13 @@
 // middleware.HasAdminPermission（管理员专属）。
 package api
 
-import "github.com/gin-gonic/gin"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+)
 
 // RunForm POST /api/v1/inspection/run 手动触发单实例巡检。
 type RunForm struct {
@@ -32,8 +38,39 @@ type ResultIDForm struct {
 // ListFindingsForm GET /api/v1/inspection/findings 治理列表查询。
 type ListFindingsForm struct {
 	InstanceID uint `json:"instance_id" form:"instance_id"`
+	// InstanceIDs 可选逗号分隔实例 ID 集合（如 "1,3,7"，集群页签按集群
+	// 实例集合过滤）；非空时优先于 InstanceID（空=全量/单值口径不变）。
+	InstanceIDs string `json:"instance_ids" form:"instance_ids"`
 	// Days 统计窗口天数（>0 生效，<=0 取默认 FindingWindowDays）。
 	Days int `json:"days" form:"days"`
+}
+
+// ParseInstanceIDs 解析逗号分隔实例 ID（如 "1,3,7"）为 uint 切片。对齐
+// slowquery/api 的 ParseInstanceIDs 模式：数字白名单化口径——parse 通过后
+// 才进查询条件（SQL 以参数化占位符拼 IN，值不进 SQL 文本）；空串/全空白
+// 返回 nil（不过滤=全量视图）；容忍尾逗号/连续逗号。
+func ParseInstanceIDs(s string) ([]uint, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil, nil
+	}
+	parts := strings.Split(s, ",")
+	ids := make([]uint, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue // 容忍尾逗号/连续逗号
+		}
+		n, err := strconv.ParseUint(p, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("instance_ids 参数非法: %q（要求逗号分隔的实例 ID 数字，如 instance_ids=1,3,7）", p)
+		}
+		ids = append(ids, uint(n))
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return ids, nil
 }
 
 // GovernanceSummaryForm GET /api/v1/inspection/governance/summary。

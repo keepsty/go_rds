@@ -161,6 +161,8 @@ inspection:
     prometheus:
         pushgateway_url: "" # Prometheus Pushgateway 地址；空 = 禁用推送
         job_name: "db_inspector" # pushgateway job 名
+    report:
+        cron: "0 4 * * *" # 每日报告生成时间；正常巡检凌晨 1 点跑，4 点生成报告（时序余量 3 小时）
 
 # 集群监控（Grafana 嵌入跳转）配置
 monitor:

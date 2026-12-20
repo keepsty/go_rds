@@ -60,3 +60,42 @@ export async function copyText(text) {
     message.error('复制失败，请手动复制')
   }
 }
+
+// ---------- 巡检页签共享映射（页签间复用，映射表前端定义） ----------
+
+// 巡检分类中文标签（与后端 inspection/rules 各库规则的 Category slug 对齐）
+export const CATEGORY_LABELS = {
+  connections: '连接',
+  slow_queries: '慢查询',
+  transactions: '事务',
+  locks: '锁',
+  memory: '内存',
+  performance: '性能',
+  disk: '磁盘',
+  replication: '复制',
+  availability: '可用性',
+  ddl: 'DDL',
+  mutations: '变更',
+  tablets: 'tablet',
+  persistence: '持久化',
+  general: '通用',
+}
+
+// db_type → 该库巡检规则天然产出的分类集合（风险页签头部按集群实例类型
+// 显示分类导航；规则天然按库产出，分类集合与 rules/*.go 的 Category 一致）
+export const DB_TYPE_CATEGORIES = {
+  MySQL: ['connections', 'slow_queries', 'transactions', 'locks'],
+  TiDB: ['ddl'],
+  Redis: ['memory', 'performance', 'connections', 'persistence'],
+  ClickHouse: ['disk', 'mutations', 'replication'],
+  Doris: ['availability', 'disk', 'tablets'],
+}
+
+// 风险等级分组顺序与标题（有效级别口径：critical → warning → info）
+export const RISK_SEVERITY_ORDER = ['critical', 'warning', 'info']
+
+export const RISK_SEVERITY_SECTION = {
+  critical: { title: '严重', color: 'red' },
+  warning: { title: '警告', color: 'orange' },
+  info: { title: '提示', color: 'blue' },
+}

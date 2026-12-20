@@ -181,6 +181,16 @@ type InspectionPrometheus struct {
 	JobName string `mapstructure:"job_name" json:"job_name" yaml:"job_name"`
 }
 
+// InspectionReportConfig 每日巡检报告配置（GORDS 阶段 E / E4 报告）。
+//
+// 时序依据：正常巡检凌晨 1 点跑（生产 config.inspection.cron），报告在
+// 凌晨 4 点生成——3 小时余量确保汇总到当天已完成的全量巡检结果。
+// Enabled 无独立开关：跟随 config.inspection.enabled。
+type InspectionReportConfig struct {
+	// Cron 报告生成调度表达式（robfig/cron 五段）；空取默认 "0 4 * * *"。
+	Cron string `mapstructure:"cron" json:"cron" yaml:"cron"`
+}
+
 // Inspection 自动巡检模块配置（GORDS 阶段 E / E4）。
 //
 // Enabled 默认 false：巡检会主动连接所有受管实例，默认开启会改变现有
@@ -192,6 +202,8 @@ type Inspection struct {
 	// AlertRules 告警规则列表；为空时启用一条默认规则（critical 全分类）。
 	AlertRules []InspectionAlertRule `mapstructure:"alert_rules" json:"alert_rules" yaml:"alert_rules"`
 	Prometheus InspectionPrometheus  `mapstructure:"prometheus" json:"prometheus" yaml:"prometheus"`
+	// Report 每日报告生成配置（04:00）；enabled 跟随本段 Enabled。
+	Report InspectionReportConfig `mapstructure:"report" json:"report" yaml:"report"`
 }
 
 // Kafka 配置

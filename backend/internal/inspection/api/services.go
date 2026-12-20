@@ -229,6 +229,11 @@ type FindingRow struct {
 	// RepeatDays 窗口内出现的不同日期数（治理优先级参考）。
 	RepeatDays int    `json:"repeat_days"`
 	Detail     string `json:"detail"`
+	// Advice 处理建议（ItemsJSON 原样透传，集群风险页签行内展示）。
+	Advice string `json:"advice"`
+	// DBType 实例数据库类型（取自巡检结果行；集群页签按它做分类导航
+	// 定制——集群实例清单 API 不回 db_type，随行透传避免前端额外查询）。
+	DBType string `json:"db_type"`
 }
 
 // ListFindings 治理列表（实现从简的内存口径）：
@@ -241,9 +246,12 @@ type FindingRow struct {
 //     EffectiveSeverity 语义（override 非空合法即生效）；
 //  4. repeat_days 用 governance.RepeatDays（窗口内出现日期数）。
 //
-// instanceID==0 统计全部实例。窗口外的历史不计入（窗口口径取舍见
-// governance.CountNew 注释）。
-func ListFindings(ctx context.Context, db *gorm.DB, instanceID uint, now time.Time, days int) ([]FindingRow, error) {
+// 实例过滤（两级，instance_ids 集合优先）：
+//   - instanceIDs 非空：按集合 IN 过滤（集群页签口径，空=全量）；
+//   - 否则 instanceID > 0：单实例过滤。
+//
+// 窗口外的历史不计入（窗口口径取舍见 governance.CountNew 注释）。
+func ListFindings(ctx context.Context, db *gorm.DB, instanceID uint, instanceIDs []uint, now time.Time, days int) ([]FindingRow, error) {
 	if days <= 0 {
 		days = FindingWindowDays
 	}
@@ -252,7 +260,9 @@ func ListFindings(ctx context.Context, db *gorm.DB, instanceID uint, now time.Ti
 	query := db.WithContext(ctx).Model(&models.InspectionResult{}).
 		Where("started_at >= ?", windowStart).
 		Order("id ASC")
-	if instanceID > 0 {
+	if len(instanceIDs) > 0 {
+		query = query.Where("instance_id IN ?", instanceIDs)
+	} else if instanceID > 0 {
 		query = query.Where("instance_id = ?", instanceID)
 	}
 	rows := make([]models.InspectionResult, 0)
@@ -269,6 +279,8 @@ func ListFindings(ctx context.Context, db *gorm.DB, instanceID uint, now time.Ti
 	type group struct {
 		severity string // 五态原始值（ok/warning/critical）
 		detail   string
+		advice   string
+		dbType   string
 	}
 	groups := make(map[governance.FingerprintKey]group, len(records))
 	order := make([]governance.FingerprintKey, 0, len(records))
@@ -301,7 +313,8 @@ func ListFindings(ctx context.Context, db *gorm.DB, instanceID uint, now time.Ti
 			if _, ok := groups[key]; !ok {
 				order = append(order, key)
 			}
-			groups[key] = group{severity: item.Severity, detail: item.Detail} // 升序后写覆盖
+			// 升序后写覆盖（同 finding 取最新一轮的展示值）。
+			groups[key] = group{severity: item.Severity, detail: item.Detail, advice: item.Advice, dbType: res.DBType}
 		}
 	}
 	if len(order) == 0 {
@@ -336,6 +349,8 @@ func ListFindings(ctx context.Context, db *gorm.DB, instanceID uint, now time.Ti
 			Remark:             st.Remark,
 			RepeatDays:         governance.RepeatDays(records, key.InstanceID, key.Category, key.Fingerprint, now, days),
 			Detail:             g.detail,
+			Advice:             g.advice,
+			DBType:             g.dbType,
 		})
 	}
 	return out, nil
