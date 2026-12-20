@@ -67,3 +67,16 @@ slowquery:
         username: "default"
         password: "123123"
         timeout_seconds: 5 # 建连/查询统一超时（查询缺省 30s，见 config.go）
+
+# 自动巡检配置（GORDS 阶段 E）
+# enabled 默认 false：巡检会主动连接所有受管实例，需显式开启
+inspection:
+    enabled: false # 整体开关，false 时不注册调度任务、手动触发接口返回未启用
+    cron: "0 */12 * * *" # 调度表达式（五段），默认每 12 小时一轮
+    alert_rules: # 告警规则（category "*" 为全分类；min_severity 有序匹配）
+        - category: "*"
+          min_severity: "critical"
+          cooldown_minutes: 30
+    prometheus:
+        pushgateway_url: "" # Prometheus Pushgateway 地址；空 = 禁用推送
+        job_name: "db_inspector" # pushgateway job 名

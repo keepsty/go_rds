@@ -1,0 +1,82 @@
+// Package api 实现自动巡检的 HTTP 接口层（GORDS 阶段 E / E4a）：
+// 手动触发、结果检索、finding 治理操作、治理统计与告警历史。
+//
+// 与 slowquery/api 无关（巡检是独立模块，路由前缀 /api/v1/inspection）。
+// 分层遵循项目约定：routers → views（handler，只做绑定/响应）→ services
+// /runner（业务逻辑，可离线测试）。
+//
+// 权限模型：检索类接口（results/findings/summary/alerts/run）JWT 即可；
+// 治理变更类接口（findings/status、findings/severity）额外叠加
+// middleware.HasAdminPermission（管理员专属）。
+package api
+
+import "github.com/gin-gonic/gin"
+
+// RunForm POST /api/v1/inspection/run 手动触发单实例巡检。
+type RunForm struct {
+	InstanceID uint `json:"instance_id" form:"instance_id" binding:"required"`
+}
+
+// ListResultsForm GET /api/v1/inspection/results 结果列表查询。
+type ListResultsForm struct {
+	InstanceID uint `json:"instance_id" form:"instance_id" binding:"required"`
+	Page       int  `json:"page" form:"page"`
+	PageSize   int  `json:"page_size" form:"page_size"`
+}
+
+// ResultIDForm GET /api/v1/inspection/results/:id 路径参数。
+type ResultIDForm struct {
+	ID uint64 `uri:"id" binding:"required"`
+}
+
+// ListFindingsForm GET /api/v1/inspection/findings 治理列表查询。
+type ListFindingsForm struct {
+	InstanceID uint `json:"instance_id" form:"instance_id"`
+	// Days 统计窗口天数（>0 生效，<=0 取默认 FindingWindowDays）。
+	Days int `json:"days" form:"days"`
+}
+
+// GovernanceSummaryForm GET /api/v1/inspection/governance/summary。
+type GovernanceSummaryForm struct {
+	InstanceID uint `json:"instance_id" form:"instance_id"`
+}
+
+// ListAlertsForm GET /api/v1/inspection/alerts 告警历史查询。
+type ListAlertsForm struct {
+	InstanceID uint   `json:"instance_id" form:"instance_id"`
+	Category   string `json:"category" form:"category"`
+	Severity   string `json:"severity" form:"severity"`
+	Page       int    `json:"page" form:"page"`
+	PageSize   int    `json:"page_size" form:"page_size"`
+}
+
+// UpdateFindingStatusForm PUT /api/v1/inspection/findings/status
+// （管理员）：更新 finding 治理状态。
+type UpdateFindingStatusForm struct {
+	InstanceID  uint   `json:"instance_id" form:"instance_id" binding:"required"`
+	Category    string `json:"category" form:"category" binding:"required"`
+	Fingerprint string `json:"fingerprint" form:"fingerprint" binding:"required"`
+	// Status 五档：open/processing/resolved/false_positive/reviewed_safe。
+	Status   string `json:"status" form:"status" binding:"required"`
+	Operator string `json:"operator" form:"operator"`
+	Remark   string `json:"remark" form:"remark"`
+}
+
+// UpdateFindingSeverityForm PUT /api/v1/inspection/findings/severity
+// （管理员）：设置 severity 覆盖（双向升降级）。
+//
+// 红线：覆盖绝不改原始 severity（原始值始终保留在巡检结果 ItemsJSON 中），
+// 本操作只写 finding_status.severity_override；OverrideEmpty（空串）表示
+// 清除覆盖、恢复按原始 severity——故不做 required 绑定，合法性由
+// governance.ValidSeverityOverride 校验。
+type UpdateFindingSeverityForm struct {
+	InstanceID       uint   `json:"instance_id" form:"instance_id" binding:"required"`
+	Category         string `json:"category" form:"category" binding:"required"`
+	Fingerprint      string `json:"fingerprint" form:"fingerprint" binding:"required"`
+	SeverityOverride string `json:"severity_override" form:"severity_override"`
+}
+
+// BindForm 统一 ShouldBind 错误处理（views 层薄封装）。
+func BindForm(c *gin.Context, form interface{}) error {
+	return c.ShouldBind(form)
+}

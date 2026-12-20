@@ -110,6 +110,43 @@ type SlowQuery struct {
 	ClickHouse SlowQueryClickHouse `mapstructure:"clickhouse" json:"clickhouse" yaml:"clickhouse"`
 }
 
+// InspectionAlertRule 自动巡检告警规则（config.inspection.alert_rules 列表项）。
+//
+// 匹配语义（对齐参考方案 alerter §7.7）：
+//   - Category "*" 匹配全部分类，否则按分类精确匹配；
+//   - MinSeverity 有序匹配（info < warning < critical）：规则级别 ≤ finding
+//     有效级别即命中（如规则 warning 会命中 warning 与 critical 的 finding）；
+//   - Metric 阈值比较（从 ItemResult.Value 提取数值按 operator/threshold
+//     比较）本期不实现——字段留白钉住扩展点，命中判定仅用 severity+category。
+type InspectionAlertRule struct {
+	Category string `mapstructure:"category" json:"category" yaml:"category"`
+	// MinSeverity 告警最低级别：critical/warning/info（非法值规则不命中）。
+	MinSeverity string `mapstructure:"min_severity" json:"min_severity" yaml:"min_severity"`
+	// CooldownMinutes 同一 (规则, 实例) 的告警冷却分钟数；<=0 取默认 30。
+	CooldownMinutes int `mapstructure:"cooldown_minutes" json:"cooldown_minutes" yaml:"cooldown_minutes"`
+}
+
+// InspectionPrometheus 巡检结果 Prometheus Pushgateway 推送配置。
+type InspectionPrometheus struct {
+	// PushgatewayURL 推送地址（如 http://pushgateway:9091）；空 = 禁用推送。
+	PushgatewayURL string `mapstructure:"pushgateway_url" json:"pushgateway_url" yaml:"pushgateway_url"`
+	// JobName pushgateway job 名；空取默认 "db_inspector"。
+	JobName string `mapstructure:"job_name" json:"job_name" yaml:"job_name"`
+}
+
+// Inspection 自动巡检模块配置（GORDS 阶段 E / E4）。
+//
+// Enabled 默认 false：巡检会主动连接所有受管实例，默认开启会改变现有
+// 部署行为，故需在配置中显式 enabled: true 才生效。
+type Inspection struct {
+	Enabled bool `mapstructure:"enabled" json:"enabled" yaml:"enabled"`
+	// Cron 调度表达式（robfig/cron 五段）；空取默认 "0 */12 * * *"。
+	Cron string `mapstructure:"cron" json:"cron" yaml:"cron"`
+	// AlertRules 告警规则列表；为空时启用一条默认规则（critical 全分类）。
+	AlertRules []InspectionAlertRule `mapstructure:"alert_rules" json:"alert_rules" yaml:"alert_rules"`
+	Prometheus InspectionPrometheus  `mapstructure:"prometheus" json:"prometheus" yaml:"prometheus"`
+}
+
 // Kafka 配置
 type Kafka struct {
 	Brokers []string `mapstructure:"brokers" json:"brokers" yaml:"brokers"`
@@ -118,15 +155,16 @@ type Kafka struct {
 }
 
 type Configuration struct {
-	App       App       `mapstructure:"app" json:"app" yaml:"app"`
-	Crontab   Crontab   `mapstructure:"crontab" json:"crontab" yaml:"crontab"`
-	Log       Log       `mapstructure:"log" json:"log" yaml:"log"`
-	Database  Database  `mapstructure:"database" json:"database" yaml:"database"`
-	Redis     Redis     `mapstructure:"redis" json:"redis" yaml:"redis"`
-	Das       Das       `mapstructure:"das" json:"das" yaml:"das"`
-	Ghost     Ghost     `mapstructure:"ghost" json:"ghost" yaml:"ghost"`
-	Notify    Notify    `mapstructure:"-" json:"notify" yaml:"-"`
-	ProxySQL  ProxySQL  `mapstructure:"proxysql" json:"proxysql" yaml:"proxysql"`
-	Kafka     Kafka     `mapstructure:"kafka" json:"kafka" yaml:"kafka"`
-	SlowQuery SlowQuery `mapstructure:"slowquery" json:"slowquery" yaml:"slowquery"`
+	App        App        `mapstructure:"app" json:"app" yaml:"app"`
+	Crontab    Crontab    `mapstructure:"crontab" json:"crontab" yaml:"crontab"`
+	Log        Log        `mapstructure:"log" json:"log" yaml:"log"`
+	Database   Database   `mapstructure:"database" json:"database" yaml:"database"`
+	Redis      Redis      `mapstructure:"redis" json:"redis" yaml:"redis"`
+	Das        Das        `mapstructure:"das" json:"das" yaml:"das"`
+	Ghost      Ghost      `mapstructure:"ghost" json:"ghost" yaml:"ghost"`
+	Notify     Notify     `mapstructure:"-" json:"notify" yaml:"-"`
+	ProxySQL   ProxySQL   `mapstructure:"proxysql" json:"proxysql" yaml:"proxysql"`
+	Kafka      Kafka      `mapstructure:"kafka" json:"kafka" yaml:"kafka"`
+	SlowQuery  SlowQuery  `mapstructure:"slowquery" json:"slowquery" yaml:"slowquery"`
+	Inspection Inspection `mapstructure:"inspection" json:"inspection" yaml:"inspection"`
 }
