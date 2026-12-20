@@ -1,7 +1,7 @@
 <template>
   <div class="console-page">
-    <div class="console-main">
-      <SplitPanel leftWidth="420px">
+    <div ref="consoleMainRef" class="console-main">
+      <SplitPanel :left-width="uiData.leftPaneWidth">
         <template #left-content>
           <ConsoleLeft />
         </template>
@@ -109,10 +109,29 @@ const uiData = reactive({
   resultTab: 'result',
   resultFullscreen: false,
   editorHeight: 280,
+  leftPaneWidth: '420px',
 })
 
 const MIN_EDITOR_HEIGHT = 200
 const MIN_RESULT_HEIGHT = 280
+
+// 左侧库表菜单栏约占页面宽度 20%，按容器实际宽度折算成像素传给 SplitPanel，
+// 保留其拖拽/收起能力（SplitPanel 不支持百分比初始宽度）
+const LEFT_PANE_MIN_WIDTH = 220
+const LEFT_PANE_MAX_RATIO = 0.4
+
+const consoleMainRef = ref(null)
+let splitPaneResizeObserver
+
+const updateLeftPaneWidth = () => {
+  const el = consoleMainRef.value
+  if (!el) return
+  const width = el.clientWidth
+  if (!width) return
+  const target = Math.max(LEFT_PANE_MIN_WIDTH, Math.round(width * 0.2))
+  const capped = Math.min(target, Math.floor(width * LEFT_PANE_MAX_RATIO))
+  uiData.leftPaneWidth = `${capped}px`
+}
 
 const consoleWorkspaceRef = ref(null)
 const resultCardRef = ref(null)
@@ -144,6 +163,7 @@ const recomputeTableBodyHeight = () => {
 
 let tableRegionResizeObserver
 const handleWindowResize = () => {
+  updateLeftPaneWidth()
   nextTick(() => {
     uiData.editorHeight = clampEditorHeight(uiData.editorHeight)
     recomputeTableBodyHeight()
@@ -269,8 +289,13 @@ onMounted(() => {
     tableRegionResizeObserver = new ResizeObserver(() => {
       nextTick(recomputeTableBodyHeight)
     })
+    splitPaneResizeObserver = new ResizeObserver(updateLeftPaneWidth)
+    if (consoleMainRef.value) {
+      splitPaneResizeObserver.observe(consoleMainRef.value)
+    }
   }
 
+  updateLeftPaneWidth()
   nextTick(() => {
     uiData.editorHeight = clampEditorHeight(uiData.editorHeight)
     recomputeTableBodyHeight()
@@ -279,6 +304,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   tableRegionResizeObserver?.disconnect?.()
+  splitPaneResizeObserver?.disconnect?.()
   if (typeof window !== 'undefined') {
     window.removeEventListener('resize', handleWindowResize)
   }
@@ -619,36 +645,18 @@ const renderExecutionMessage = (value) => {
     gap: 6px;
   }
 
-  .workspace-resizer {
-    display: none;
-  }
-
   .result-card {
     border-radius: 0;
     border-top: var(--console-border);
   }
 
-  .console-main :deep(.split-wrapper) {
-    height: auto;
-    max-height: none;
-    min-height: 0;
-    padding: 8px;
-    display: block;
-  }
-
+  /* 窄屏仍保持左右并行，库表栏设最小宽度避免挤压变形 */
   .console-main :deep(.split-wrapper .scalable) {
-    width: 100% !important;
-    max-width: 100%;
-  }
-
-  .console-main :deep(.split-wrapper .separator),
-  .console-main :deep(.split-wrapper .collapsed-handle) {
-    display: none !important;
+    min-width: 220px;
   }
 
   .console-main :deep(.split-wrapper .right-content) {
     padding: 0;
-    min-height: 500px;
   }
 }
 

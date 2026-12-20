@@ -53,7 +53,7 @@
             <template #title="{ key: treeKey, title, isLeaf }">
               <PermissionHint v-if="title.split('#').length === 2" :hasAccess="title.split('#')[1] === 'allow'" />
               <a-dropdown :trigger="['contextmenu']">
-                <span>{{ title.split('#')[0] }}</span>
+                <span class="tree-node-text" :title="title.split('#')[0]">{{ title.split('#')[0] }}</span>
                 <template #overlay>
                   <a-menu v-if="!isLeaf" @click="({ key: menuKey }) => onContextMenuClick(treeKey, menuKey)">
                     <a-menu-item key="showTableStructure">查看表结构</a-menu-item>
@@ -281,19 +281,11 @@ const showTableMetadata = () => {
 const leftHeight = ref('auto')
 const resizeObserver = ref(null)
 
-const MOBILE_BREAKPOINT = 1200
-const isCompactViewport = () => typeof window !== 'undefined' && window.innerWidth <= MOBILE_BREAKPOINT
-
 const formatDbType = (value) => {
   return value ? String(value).toUpperCase() : '--'
 }
 
 const syncHeightWithRightPanel = () => {
-  if (isCompactViewport()) {
-    leftHeight.value = 'auto'
-    return
-  }
-
   const rightPanel = document.querySelector('.right-content')
   if (rightPanel) {
     resizeObserver.value?.disconnect?.()
@@ -312,10 +304,6 @@ const syncHeightWithRightPanel = () => {
 }
 
 const handleWindowResize = () => {
-  if (isCompactViewport()) {
-    leftHeight.value = 'auto'
-    return
-  }
   const rightPanel = document.querySelector('.right-content')
   if (rightPanel) {
     const nextHeight = rightPanel.getBoundingClientRect().height
@@ -439,6 +427,26 @@ onBeforeUnmount(() => {
 
 :deep(.ant-tree-node-content-wrapper) {
   border-radius: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:deep(.ant-tree-title) {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.tree-node-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 :deep(.ant-tree-node-content-wrapper:hover) {
@@ -448,7 +456,6 @@ onBeforeUnmount(() => {
 @media (max-width: 1200px) {
   .console-left-root {
     min-height: 320px;
-    height: auto !important;
   }
 }
 
