@@ -31,35 +31,61 @@
         <a-tab-pane key="instances" tab="实例列表">
           <InstanceList :sg-id="sgId" />
         </a-tab-pane>
+        <a-tab-pane key="slowquery" tab="慢查询">
+          <InstanceGate
+            :loading="instancesLoading"
+            :error="instancesError"
+            description="无法建立实例与平台实例的映射，慢查询数据暂不可用。"
+            @retry="getClusterInstances"
+          >
+            <ClusterSlowQueryPanel
+              v-if="clusterInstanceIds.length"
+              :instance-ids="clusterInstanceIds"
+              :instances="panelInstances"
+            />
+            <!-- 集群有实例但均未接入平台实例（insight_instance_id=0） -->
+            <a-empty
+              v-else-if="clusterInstances.length"
+              description="集群实例均未接入平台实例（insight_instances），暂无法查看慢查询数据"
+            />
+            <a-empty v-else description="该集群暂无实例" />
+          </InstanceGate>
+        </a-tab-pane>
+        <a-tab-pane key="tables-size" tab="库表数据量">
+          <TablesSizeTab :sg-id="sgId" />
+        </a-tab-pane>
+        <a-tab-pane key="topology" tab="高可用拓扑">
+          <InstanceGate
+            :loading="instancesLoading"
+            :error="instancesError"
+            description="无法获取集群实例清单，拓扑渲染暂不可用。"
+            @retry="getClusterInstances"
+          >
+            <HATopologyTab
+              :sg-id="sgId"
+              :instances="clusterInstances"
+              :cluster-detail="clusterDetail"
+            />
+          </InstanceGate>
+        </a-tab-pane>
+        <a-tab-pane key="status-check" tab="集群状态检测">
+          <InstanceGate
+            :loading="instancesLoading"
+            :error="instancesError"
+            description="无法获取集群实例清单，状态检测暂不可用。"
+            @retry="getClusterInstances"
+          >
+            <StatusCheckTab :instances="clusterInstances" />
+          </InstanceGate>
+        </a-tab-pane>
+        <a-tab-pane key="monitor" tab="集群监控">
+          <MonitorTab :sg-id="sgId" />
+        </a-tab-pane>
         <a-tab-pane key="databases" tab="库表管理">
           <DatabaseList :sg-id="sgId" />
         </a-tab-pane>
         <a-tab-pane key="proxysql" tab="中间件管理">
           <ProxySQLList :sg-id="sgId" />
-        </a-tab-pane>
-        <a-tab-pane key="slowquery" tab="慢查询">
-          <a-spin v-if="instancesLoading" />
-          <!-- 加载失败与"暂无实例"区分：错误提示 + 重试 -->
-          <div v-else-if="instancesError" class="instances-error">
-            <a-alert
-              type="error"
-              show-icon
-              message="集群实例加载失败"
-              description="无法建立实例与平台实例的映射，慢查询数据暂不可用。"
-            />
-            <a-button type="primary" @click="getClusterInstances">重试</a-button>
-          </div>
-          <ClusterSlowQueryPanel
-            v-else-if="clusterInstanceIds.length"
-            :instance-ids="clusterInstanceIds"
-            :instances="panelInstances"
-          />
-          <!-- 集群有实例但均未接入平台实例（insight_instance_id=0） -->
-          <a-empty
-            v-else-if="clusterInstances.length"
-            description="集群实例均未接入平台实例（insight_instances），暂无法查看慢查询数据"
-          />
-          <a-empty v-else description="该集群暂无实例" />
         </a-tab-pane>
       </a-tabs>
     </a-card>
@@ -76,6 +102,11 @@ import InstanceList from './components/InstanceList.vue'
 import DatabaseList from './components/DatabaseList.vue'
 import ProxySQLList from './components/ProxySQLList.vue'
 import ClusterSlowQueryPanel from './components/SlowQueryPanel.vue'
+import InstanceGate from './components/InstanceGate.vue'
+import TablesSizeTab from './tabs/TablesSizeTab.vue'
+import HATopologyTab from './tabs/HATopologyTab.vue'
+import StatusCheckTab from './tabs/StatusCheckTab.vue'
+import MonitorTab from './tabs/MonitorTab.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -178,12 +209,5 @@ onMounted(() => {
 
 .detail-tabs :deep(.ant-tabs-nav) {
   margin-bottom: 10px;
-}
-
-.instances-error {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
 }
 </style>

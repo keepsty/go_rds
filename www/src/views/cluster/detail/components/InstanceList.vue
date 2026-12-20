@@ -33,6 +33,10 @@
           <a-badge :status="record.status === 1 ? 'success' : 'default'" />
           {{ record.status === 1 ? 'Online' : 'Offline' }}
         </template>
+        <template v-if="column.key === 'insight'">
+          <a-tag v-if="record.insight_instance_id > 0" color="blue">已接入</a-tag>
+          <a-tag v-else color="default">未接入</a-tag>
+        </template>
         <template v-if="column.key === 'action'">
           <a-button-group size="small">
             <a-button v-if="record.role === 0 && record.status !== 1" type="primary" ghost @click="handleOnline(record)">
@@ -54,6 +58,7 @@ defineOptions({ name: 'InstanceList' })
 import { ref, onMounted } from 'vue'
 import { message } from 'ant-design-vue'
 import { GetClusterInstancesApi, SetInstanceStatusApi } from '@/api/cluster'
+import { copyText } from '../format'
 
 const props = defineProps({
   sgId: { type: Number, required: true },
@@ -70,6 +75,7 @@ const columns = [
   { title: '版本', key: 'mysql_version', width: 100 },
   { title: '角色', key: 'role', width: 80 },
   { title: '状态', key: 'status', width: 100 },
+  { title: '平台接入', key: 'insight', width: 90 },
   { title: '实例用途', key: 'purpose', width: 120 },
   { title: '创建时间', key: 'create_time', width: 170 },
   { title: '操作', key: 'action', width: 160, fixed: 'right' },
@@ -110,12 +116,6 @@ async function handleOffline(record) {
   } catch {
     message.error('下线失败')
   }
-}
-
-function copyText(text) {
-  navigator.clipboard.writeText(text).then(() => {
-    message.success('复制成功')
-  })
 }
 
 function refreshList() {
