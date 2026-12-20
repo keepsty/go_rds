@@ -134,6 +134,20 @@ const (
 	TypeRedis      models.EnumType = "Redis"
 )
 
+// 工单 SQL 类型枚举（InsightOrderRecords.SQLType / InsightOrderTasks.SQLType
+// 对应的 ENUM）。RESTORE 为阶段 F3 新增（备份恢复工单，plan.md 10.4）：
+// 恢复属高风险操作——仅管理员经专用端点创建（POST /api/v1/orders/restore），
+// 复用现有审批流，审批通过后方可执行。
+// 注意：gorm tag 的 ENUM 列定义保持三值（DML/DDL/EXPORT）不变，RESTORE 扩展由
+// docs/migrations/2026-12-20-restore-sqltype.sql 在发布窗口执行（写入顺序要求：
+// 迁移脚本 → 新代码，参照 B8 dbtype-enum 模式），此处仅提供常量供业务代码引用。
+const (
+	SQLTypeDML     models.EnumType = "DML"
+	SQLTypeDDL     models.EnumType = "DDL"
+	SQLTypeExport  models.EnumType = "EXPORT"
+	SQLTypeRestore models.EnumType = "RESTORE"
+)
+
 // 工单记录生成的执行任务
 type InsightOrderTasks struct {
 	*models.Model

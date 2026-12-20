@@ -1,0 +1,83 @@
+-- ============================================================================
+-- GORDS 阶段 F / F3：恢复工单 SQLType 枚举扩展（新增 RESTORE）
+-- ============================================================================
+--
+-- 变更目的：
+--   备份恢复属高风险操作（plan.md 10.4 恢复安全要求）：必须走工单审批、
+--   明确目标实例/恢复范围/恢复点、生产恢复人工批准。为此新增 SQLType
+--   'RESTORE' 恢复工单类型，仅管理员经专用端点（POST /api/v1/orders/restore）
+--   创建，复用现有审批流（会签/或签），审批通过后由恢复执行器执行。
+--
+--   应用代码侧（orders/models SQLType 常量、恢复工单创建/执行链路）已随 F3
+--   代码先行放开（代码先于表结构），本脚本为列扩展迁移。
+--
+-- 影响表：
+--   - insight_order_records  工单记录表（sql_type 列，默认 'DML'）
+--   - insight_order_tasks    工单任务表（sql_type 列，默认 'DML'）
+--     该表由恢复工单创建服务直接写入单条任务行（SQLType='RESTORE'），
+--     列未扩展时任务写入将报 ENUM 校验错（"Data truncated"），故一并扩展。
+--
+--   说明：任务规格中提到"三处 SQLType ENUM"，经核对现网 schema 仅上述
+--   两处 SQLType ENUM 列（insight_order_records / insight_order_tasks，
+--   gorm tag 见 backend/internal/orders/models/models.go）。dbtype-enum.sql
+--   的"三处"是 db_type 列（含 insight_instances），本次不涉及。
+--
+-- 部署顺序要求（重要）：
+--   新代码写入新值（RESTORE）在列扩展前会被 ENUM 列校验拒绝
+--   （"Data truncated"），故必须先改表。真正的滚动发布风险在于：
+--   旧版本二进制重启时，bootstrap 的 gorm AutoMigrate 会按旧 gorm tag
+--   （三值 ENUM）比对现表结构，可能将列改回三值——届时恢复工单行将无法
+--   通过列校验。因此必须在同一发布窗口内按以下顺序执行：
+--     1. 先执行本脚本（改表）
+--     2. 再发布新版本二进制
+--   禁止先发代码后改表；滚动发布期间禁止旧版本二进制重启，
+--   直至迁移与新版本全部就位。
+--
+-- 执行前检查（人工确认项）：
+--   1. 备份 insight_order_records 与 insight_order_tasks 两表
+--      （本地开发库验证亦须先备份/快照，参照演示数据 agent 做法）；
+--   2. 用 SHOW CREATE TABLE 核对两列当前的 COMMENT / 可空性 / 默认值。
+--      注意：DEFAULT 'DML' 来自 gorm tag 的 default 声明（现网列据此建出，
+--      MODIFY 漏写会静默丢失默认值）；而 NOT NULL 在两张表的 gorm tag 中
+--      均未声明，属按现网惯例的预设值。两者均非事实来源——可空性与默认值
+--      必须经 SHOW CREATE TABLE 核对后确认或调整（现列为允许 NULL 时须去掉
+--      NOT NULL；现网默认值与 'DML' 不符时以现网为准），未经核对不得
+--      直接执行；
+--   3. 在测试环境验证后，生产执行需人工批准。
+--
+-- 执行后核对：
+--   SHOW COLUMNS FROM insight_order_records LIKE 'sql_type';  -- 应含 'RESTORE'
+--   SHOW COLUMNS FROM insight_order_tasks    LIKE 'sql_type';  -- 应含 'RESTORE'
+--   INSERT 校验（可选，测试库）：
+--     INSERT ... sql_type='RESTORE' 应成功；旧二进制写入 RESTORE 应报
+--     "Data truncated"（即未执行本脚本时新代码必然失败，验证部署顺序）。
+--
+-- 回滚方案：
+--   前置条件：两表均不存在 sql_type 为 'RESTORE' 的记录
+--   （SELECT count(*) FROM <表> WHERE sql_type='RESTORE' 须为 0，
+--   恢复工单存量须先人工清理/归档），否则反向 MODIFY 会因非法枚举值失败。
+--   满足前置后执行（DEFAULT 恢复原 gorm tag default，与正向同理须与现网
+--   核对一致）：
+--     ALTER TABLE insight_order_records
+--       MODIFY COLUMN sql_type ENUM('DML','DDL','EXPORT') NOT NULL DEFAULT 'DML' COMMENT 'SQL类型';
+--     ALTER TABLE insight_order_tasks
+--       MODIFY COLUMN sql_type ENUM('DML','DDL','EXPORT') NOT NULL DEFAULT 'DML' COMMENT 'SQL类型';
+--
+-- 兼容性说明：
+--   - ENUM 追加取值（尾部追加）为在线 DDL，不重写表数据，锁影响可忽略；
+--   - 若中间版本曾回滚删除过枚举值，追加顺序可能与历史 ENUM 定义不一致，
+--     触发表重建，需在低峰期执行（执行前检查第 2 项可发现该情况）；
+--   - Go 驱动扫描 ENUM 字面量为字符串，旧二进制读 'RESTORE' 行本身不会报错；
+--     真正的滚动发布风险是旧版本二进制重启时 gorm AutoMigrate 按旧 tag 将列
+--     改回三值（见部署顺序要求）——滚动发布期间禁止旧版本二进制重启。
+--   - 本脚本的 ALTER 会在从库重放：ENUM 尾部追加为瞬时 DDL（不重写表数据），
+--     通常无复制延迟顾虑；MGR 或大规模复制集群建议执行前再确认一次。
+
+ALTER TABLE insight_order_records
+  MODIFY COLUMN sql_type ENUM('DML','DDL','EXPORT','RESTORE') NOT NULL DEFAULT 'DML' COMMENT 'SQL类型';
+
+-- insight_order_tasks.sql_type：恢复工单创建服务写入单条任务行
+--（SQLType='RESTORE'）前必须扩展，否则任务写入报 ENUM 校验错；
+-- 同样须经 SHOW CREATE TABLE 核对原属性（COMMENT/可空性/默认值）后执行。
+ALTER TABLE insight_order_tasks
+  MODIFY COLUMN sql_type ENUM('DML','DDL','EXPORT','RESTORE') NOT NULL DEFAULT 'DML' COMMENT 'SQL类型';

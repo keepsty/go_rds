@@ -3,6 +3,7 @@ package routers
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/keepsty/go_rds/internal/orders/views"
+	"github.com/keepsty/go_rds/middleware"
 )
 
 func RegisterApiRoutes(v1 *gin.RouterGroup) {
@@ -14,6 +15,9 @@ func RegisterApiRoutes(v1 *gin.RouterGroup) {
 	v1.POST("inspect-syntax", views.InspectOrderSyntaxView)
 	// 创建工单
 	v1.POST("", views.CreateOrderView)
+	// 创建恢复工单（阶段 F3，plan.md 10.4 恢复安全：恢复属高风险操作，
+	// 仅管理员可创建；审批复用现有 ApprovalFlow 绑定，生产恢复人工批准）
+	v1.POST("restore", middleware.HasAdminPermission(), views.CreateRestoreOrderView)
 	// 获取工单
 	v1.GET("", views.GetOrderListView)
 	v1.GET(":order_id", views.GetOrderDetailView)

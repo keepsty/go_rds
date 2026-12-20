@@ -113,6 +113,30 @@ backup_tools:
                 "--send-credentials-to-tikv=false",
             ]
 
+# 恢复工具配置（阶段 F3 逻辑恢复，对齐 plan.md 10.4 恢复安全）
+# 本期范围：仅 MySQL 逻辑恢复（mysql 客户端导入 mysqldump 产物，产物经 stdin 导入）；
+# TiDB（dumpling 产物经 Lightning 导入）、Redis（RDB 停库替换 dump 文件）、
+# 物理恢复（xtrabackup --copy-back 需停库）均属后续演进，执行器显式拒绝。
+# 模板语义配套：backup_tools.mysql_mysqldump 带 --databases {db}，产物含
+# USE/CREATE 语句——恢复模板不带 {db}，mysql 客户端按 dump 内 USE 自动选库
+#（模板若带 {db} 而工单未指定目标库会渲染为空串，报 "No database selected"）。
+# binary 路径只允许来自本配置（白名单执行）；密码经 MYSQL_PWD 环境变量注入，
+# 模板与日志不出现密码。
+# 恢复执行位置约束：backup_file 取备份记录 backup_path（本机路径），
+# 执行机与备份产物同机是本期前提（与备份执行器同约束，SSH 执行器属后续演进）。
+restore_tools:
+    timeout_seconds: 14400 # 单次恢复命令超时（秒），默认 4h
+    mysql_client:
+        path: "/usr/bin/mysql"
+        args:
+            [
+                "--host={host}",
+                "--port={port}",
+                "--user={user}",
+                "--default-character-set=utf8mb4",
+            ]
+
+
 # 慢查询配置（存储库 host/port/凭据复用主 database 配置段）
 slowquery:
     storage_database: "go_rds_slowquery" # 慢查询独立存储库名

@@ -257,9 +257,21 @@ func (e *BackupExecutor) Run(ctx context.Context, p BackupExecParams) (*BackupRu
 // 密码经环境变量 MYSQL_PWD 注入（对 libmysqlclient 系工具生效；模板中含
 // {password} 占位的工具为参数注入，靠 MaskBackupCommand/scrubPassword 脱敏）。
 // 输出经 mutex 收集（无界），避免有界 channel 在输出量大时阻塞死锁。
+// 备份类命令无 stdin，转发至 execCommandWithStdin（恢复执行器复用同一
+// 受控执行骨架，stdin 供 mysql 客户端导入备份产物）。
 func execBackupCommand(ctx context.Context, binary string, args []string, password string) ([]string, error) {
+	return execCommandWithStdin(ctx, binary, args, password, nil)
+}
+
+// execCommandWithStdin 受控执行外部命令（可注入 stdin），采集 stdout/stderr 行流。
+// 执行语义与 execBackupCommand 一致：超时/取消经 ctx 控制；密码经 MYSQL_PWD
+// 环境变量注入；stdin 非空时接入命令标准输入（恢复执行器用于导入备份产物）。
+func execCommandWithStdin(ctx context.Context, binary string, args []string, password string, stdin io.Reader) ([]string, error) {
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Env = append(os.Environ(), "MYSQL_PWD="+password)
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -319,7 +331,7 @@ func execBackupCommand(ctx context.Context, binary string, args []string, passwo
 
 	if err := cmd.Wait(); err != nil {
 		if ctx.Err() != nil {
-			return out, fmt.Errorf("备份超时或被取消: %w", ctx.Err())
+			return out, fmt.Errorf("命令超时或被取消: %w", ctx.Err())
 		}
 		return out, fmt.Errorf("cmd exit: %w", err)
 	}

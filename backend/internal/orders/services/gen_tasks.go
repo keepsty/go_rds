@@ -54,6 +54,12 @@ func (s *GenOrderTasksService) Run() (err error) {
 	if !s.subTasksExist() {
 		return nil
 	}
+	// 恢复工单（阶段 F3）：任务行由创建服务单条生成（Content/任务 SQL 为恢复
+	// 元数据 JSON，非 SQL 文本，SplitSQLText 不适用），此处显式拦截，避免
+	// 对恢复元数据 JSON 做 SQL 拆分生成垃圾任务
+	if record.SQLType == ordersModels.SQLTypeRestore {
+		return fmt.Errorf("恢复工单任务已在创建时生成，无需再次生成")
+	}
 	// tasks记录不存在，生成记录
 	sqls, err := parser.SplitSQLText(record.Content)
 	if err != nil {

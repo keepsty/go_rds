@@ -78,6 +78,22 @@ type BackupTools struct {
 	// Doris（原生 BACKUP/EXPORT SQL）与 ClickHouse（本期不做）不经工具矩阵。
 }
 
+// RestoreTools 恢复工具配置段（阶段 F3 逻辑恢复，对齐 plan.md 10.4 恢复安全）。
+// 本期范围裁定：仅支持 MySQL 逻辑恢复（mysql 客户端导入 mysqldump 产物）；
+// TiDB（dumpling 产物经 TiDB Lightning 导入）、Redis（RDB 恢复需停库替换
+// dump 文件并重启）、物理恢复（xtrabackup --copy-back / br restore 需停库）
+// 均属后续演进，执行器与恢复工单创建校验均显式拒绝。
+type RestoreTools struct {
+	// TimeoutSeconds 单次恢复命令超时（秒），缺省 14400（4h；恢复耗时普遍高于备份）
+	TimeoutSeconds int `mapstructure:"timeout_seconds" json:"timeout_seconds" yaml:"timeout_seconds"`
+	// MySQLClient mysql 命令行客户端（逻辑恢复导入 mysqldump 产物）。
+	// Path 为 binary 绝对路径，Args 为参数模板（占位符 {host} {port} {user}；
+	// 备份产物经 stdin 导入且含 USE 语句——mysqldump --databases 产物自带选库，
+	// 模板默认不带 {db}（带上而工单未指定库会渲染空串，报 "No database selected"）；
+	// 密码经 MYSQL_PWD 环境变量注入）
+	MySQLClient BackupTool `mapstructure:"mysql_client" json:"mysql_client" yaml:"mysql_client"`
+}
+
 type Notify struct {
 	NoticeURL string `mapstructure:"notice_url" json:"notice_url" yaml:"notice_url"`
 	Wechat    struct {
@@ -209,19 +225,20 @@ type TablesSize struct {
 }
 
 type Configuration struct {
-	App         App         `mapstructure:"app" json:"app" yaml:"app"`
-	Crontab     Crontab     `mapstructure:"crontab" json:"crontab" yaml:"crontab"`
-	Log         Log         `mapstructure:"log" json:"log" yaml:"log"`
-	Database    Database    `mapstructure:"database" json:"database" yaml:"database"`
-	Redis       Redis       `mapstructure:"redis" json:"redis" yaml:"redis"`
-	Das         Das         `mapstructure:"das" json:"das" yaml:"das"`
-	Ghost       Ghost       `mapstructure:"ghost" json:"ghost" yaml:"ghost"`
-	BackupTools BackupTools `mapstructure:"backup_tools" json:"backup_tools" yaml:"backup_tools"`
-	Notify      Notify      `mapstructure:"-" json:"notify" yaml:"-"`
-	ProxySQL    ProxySQL    `mapstructure:"proxysql" json:"proxysql" yaml:"proxysql"`
-	Kafka       Kafka       `mapstructure:"kafka" json:"kafka" yaml:"kafka"`
-	SlowQuery   SlowQuery   `mapstructure:"slowquery" json:"slowquery" yaml:"slowquery"`
-	Inspection  Inspection  `mapstructure:"inspection" json:"inspection" yaml:"inspection"`
-	Monitor     Monitor     `mapstructure:"monitor" json:"monitor" yaml:"monitor"`
-	TablesSize  TablesSize  `mapstructure:"tables_size" json:"tables_size" yaml:"tables_size"`
+	App          App          `mapstructure:"app" json:"app" yaml:"app"`
+	Crontab      Crontab      `mapstructure:"crontab" json:"crontab" yaml:"crontab"`
+	Log          Log          `mapstructure:"log" json:"log" yaml:"log"`
+	Database     Database     `mapstructure:"database" json:"database" yaml:"database"`
+	Redis        Redis        `mapstructure:"redis" json:"redis" yaml:"redis"`
+	Das          Das          `mapstructure:"das" json:"das" yaml:"das"`
+	Ghost        Ghost        `mapstructure:"ghost" json:"ghost" yaml:"ghost"`
+	BackupTools  BackupTools  `mapstructure:"backup_tools" json:"backup_tools" yaml:"backup_tools"`
+	RestoreTools RestoreTools `mapstructure:"restore_tools" json:"restore_tools" yaml:"restore_tools"`
+	Notify       Notify       `mapstructure:"-" json:"notify" yaml:"-"`
+	ProxySQL     ProxySQL     `mapstructure:"proxysql" json:"proxysql" yaml:"proxysql"`
+	Kafka        Kafka        `mapstructure:"kafka" json:"kafka" yaml:"kafka"`
+	SlowQuery    SlowQuery    `mapstructure:"slowquery" json:"slowquery" yaml:"slowquery"`
+	Inspection   Inspection   `mapstructure:"inspection" json:"inspection" yaml:"inspection"`
+	Monitor      Monitor      `mapstructure:"monitor" json:"monitor" yaml:"monitor"`
+	TablesSize   TablesSize   `mapstructure:"tables_size" json:"tables_size" yaml:"tables_size"`
 }

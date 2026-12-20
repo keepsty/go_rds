@@ -150,6 +150,13 @@ type CreateOrderService struct {
 }
 
 func (s *CreateOrderService) generateApprovalRecords(tx *gorm.DB, orderID uuid.UUID) (datatypes.JSON, error) {
+	return generateApprovalRecordsForUser(tx, s.Username, orderID)
+}
+
+// generateApprovalRecordsForUser 按用户绑定的审批流为工单生成审批记录。
+// 包级函数：通用创建入口（CreateOrderService）与恢复工单专用入口
+// （CreateRestoreOrderService，阶段 F3）共用同一审批流绑定逻辑。
+func generateApprovalRecordsForUser(tx *gorm.DB, username string, orderID uuid.UUID) (datatypes.JSON, error) {
 	type FlowStage struct {
 		Type      string   `json:"type"`
 		Stage     int      `json:"stage"`
@@ -160,7 +167,7 @@ func (s *CreateOrderService) generateApprovalRecords(tx *gorm.DB, orderID uuid.U
 	var record models.InsightApprovalFlows
 	flow := tx.Table("insight_approval_flow_users a").Select(`b.definition, b.claim_users`).
 		Joins("inner join insight_approval_flow b on a.approval_id = b.approval_id").
-		Where("a.username = ?", s.Username).Take(&record)
+		Where("a.username = ?", username).Take(&record)
 	if flow.Error != nil || flow.RowsAffected == 0 {
 		return nil, fmt.Errorf("未找到您的审批流配置，请联系管理员设置")
 	}
@@ -259,8 +266,9 @@ func hasSelectStatement(sqltext string) bool {
 	return false
 }
 
-// 获取用户组织，没有返回空值
-func (s *CreateOrderService) getUserOrg() (organization string) {
+// getUserOrgForUser 获取用户组织，没有返回空值。
+// 包级函数：通用创建入口与恢复工单专用入口（阶段 F3）共用。
+func getUserOrgForUser(username string) (organization string) {
 	type org struct {
 		Organization string
 	}
@@ -299,7 +307,7 @@ func (s *CreateOrderService) getUserOrg() (organization string) {
 			) as organization`).
 		Joins("left join insight_org_users b on a.uid = b.uid").
 		Joins("left join insight_orgs c on b.organization_key = c.key").
-		Where("a.username = ?", s.Username).
+		Where("a.username = ?", username).
 		Group("a.username").
 		Take(&record)
 	if tx.Error != nil || tx.RowsAffected == 0 {
@@ -376,7 +384,7 @@ func (s *CreateOrderService) Run() error {
 		InstanceID:       instance_id,
 		Schema:           s.Schema,
 		Applicant:        s.Username,
-		Organization:     s.getUserOrg(),
+		Organization:     getUserOrgForUser(s.Username),
 		CC:               cc,
 		Content:          s.Content,
 		ExportFileFormat: s.ExportFileFormat,
