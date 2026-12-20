@@ -64,9 +64,10 @@
           <a-table :dataSource="drillTasks" :columns="drillColumns" :pagination="false" rowKey="id" size="small">
             <template #bodyCell="{ column, record }">
               <template v-if="column.key === 'status'"><a-tag :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag></template>
+              <template v-if="column.key === 'enabled'"><a-switch :checked="record.enabled === 1" size="small" @change="(checked) => handleToggleEnabled(record, checked)" /></template>
               <template v-if="column.key === 'file_name'">{{ record._records?.[0]?.file_name || '-' }}</template>
               <template v-if="column.key === 'file_size'">{{ record._records?.[0]?.file_size ? (record._records[0].file_size/1024/1024).toFixed(2)+'MB' : '-' }}</template>
-              <template v-if="column.key === 'action'"><a-button type="link" size="small" @click="openDetailDrawer(record)">详情</a-button></template>
+              <template v-if="column.key === 'action'"><a-button type="link" size="small" @click="openDetailDrawer(record)">详情</a-button><a-popconfirm title="确定删除该任务？" @confirm="handleDeleteTask(record.id)"><a-button type="link" size="small" danger>删除</a-button></a-popconfirm></template>
             </template>
           </a-table>
         </template>
@@ -145,14 +146,16 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, h } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { PlusOutlined, LeftOutlined } from '@ant-design/icons-vue'
 import {
   GetBackupConfigsApi, CreateBackupConfigApi, UpdateBackupConfigApi, DeleteBackupConfigApi,
-  GetBackupTasksApi, CreateBackupTaskApi, GetBackupRecordsApi, UpdateBackupTaskStatusApi,
-  GetBackupTemplatesApi,
+  GetBackupTasksApi, CreateBackupTaskApi, GetBackupRecordsApi,
+  GetBackupTemplatesApi, DeleteBackupTaskApi, UpdateBackupTaskEnabledApi,
 } from '@/api/cluster'
+
+defineOptions({ name: 'ClusterBackupView' })
 
 const activeTab = ref('configs')
 
@@ -203,7 +206,21 @@ const handleDeleteConfig = (record) => Modal.confirm({ title:'确认删除', con
 const templates = ref([]); const tmplLoading = ref(false)
 
 const fetchTemplates = async () => {
-  tmplLoading.value = true; try { const r = await GetBackupTemplatesApi(); templates.value = r.data || [] } catch {} finally { tmplLoading.value = false }
+  tmplLoading.value = true; try { const r = await GetBackupTemplatesApi(); templates.value = r.data || [] } catch { /* 模板加载失败时静默，模板为可选项 */ } finally { tmplLoading.value = false }
+}
+
+// ── 创建任务弹窗 ──
+const taskModalOpen = ref(false); const taskSubmitting = ref(false); const taskCfg = ref(null)
+const taskForm = reactive({ name: '', template_id: undefined })
+const taskFormTemplate = ref(null)
+const filteredTemplates = computed(() => templates.value.filter(t => !taskCfg.value || t.db_type === taskCfg.value.db_type))
+
+const openTaskModal = (config) => {
+  taskCfg.value = config
+  taskForm.name = ''
+  taskForm.template_id = undefined
+  taskFormTemplate.value = null
+  taskModalOpen.value = true
 }
 const onTaskTemplateChange = () => {
   const t = templates.value.find(x => x.id === taskForm.template_id)
@@ -212,6 +229,7 @@ const onTaskTemplateChange = () => {
   taskFormTemplate.value = { ...t, fields: fields.map(f => ({ ...f, value: defaults[f.key] ?? f.default ?? '' })) }
 }
 const handleTaskSubmit = async () => {
+  if (!taskForm.name || taskForm.name.trim().length < 2) { message.warning('请输入任务名称（至少2个字符）'); return }
   taskSubmitting.value = true
   try {
     const config_params = {}
@@ -230,7 +248,8 @@ const clusterColumns = [
 ]
 const drillColumns = [
   { title: '任务名称', dataIndex: 'name', width: 180 }, { title: '备份方式', dataIndex: 'backup_type', width: 80 },
-  { title: '状态', key: 'status', width: 80 }, { title: '备份文件', key: 'file_name', ellipsis: true },
+  { title: '状态', key: 'status', width: 80 }, { title: '启用', key: 'enabled', width: 60 },
+  { title: '备份文件', key: 'file_name', ellipsis: true },
   { title: '文件大小', key: 'file_size', width: 100 }, { title: '完成时间', key: 'finished_at', width: 150 },
   { title: '操作', key: 'action', width: 60, fixed: 'right' },
 ]
@@ -289,23 +308,25 @@ const buildRestoreCmd = (task, rec) => {
   return '无恢复命令'
 }
 
-// ── 任务日志 ──
+// ── 任务日志（保留弹窗状态，触发入口待后续接线） ──
 const logModalOpen = ref(false); const logTitle = ref(''); const logContent = ref('')
-const showTaskLog = (record) => {
-  logTitle.value = `任务日志: ${record.name}`
-  if (record._records && record._records.length > 0) {
-    logContent.value = record._records.map(r => {
-      const t = r.started_at ? `[${r.started_at}]` : '[--]'
-      const s = r.status === 'success' ? '✓' : r.status === 'failed' ? '✗' : '→'
-      return `${t} ${s} 文件:${r.file_name||'-'} 大小:${r.file_size?(r.file_size/1024/1024).toFixed(2)+'MB':'-'}\n${r.output||'(无输出)'}`
-    }).join('\n---\n')
-  } else { logContent.value = '(暂无执行记录)' }
-  logModalOpen.value = true
-}
 
 // ── 执行输出 ──
 const outputOpen = ref(false); const outputText = ref('')
-const showOutput = (record) => { outputText.value = record.output || '(无输出)'; outputOpen.value = true }
+
+const handleDeleteTask = async (id) => {
+  try { await DeleteBackupTaskApi(id); message.success('任务已删除'); await fetchTasks() }
+  catch (e) { message.error(e.message || '删除失败') }
+}
+
+const handleToggleEnabled = async (record, checked) => {
+  const enabled = checked ? 1 : 0
+  try {
+    await UpdateBackupTaskEnabledApi(record.id, { enabled })
+    message.success(enabled ? '任务已启用' : '任务已停用')
+    record.enabled = enabled
+  } catch (e) { message.error(e.message || '操作失败') }
+}
 
 onMounted(() => { fetchConfigs(); fetchTemplates(); fetchTasks() })
 </script>
