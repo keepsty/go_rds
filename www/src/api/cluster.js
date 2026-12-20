@@ -50,3 +50,7 @@ export const GetBackupTemplatesApi = (params) => get('/api/v1/cluster/backup/tem
 export const CreateBackupTemplateApi = (data) => post('/api/v1/cluster/backup/templates', data)
 export const UpdateBackupTemplateApi = (id, data) => put(`/api/v1/cluster/backup/templates/${id}`, data)
 export const DeleteBackupTemplateApi = (id) => del(`/api/v1/cluster/backup/templates/${id}`)
+
+// 恢复工单（阶段 F4）：仅管理员可达（后端路由挂 HasAdminPermission），
+// 创建后走现有工单审批流（plan.md 10.4 恢复安全）
+export const CreateRestoreOrderApi = (data) => post('/api/v1/orders/restore', data)

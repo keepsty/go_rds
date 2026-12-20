@@ -17,6 +17,8 @@
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'db_type'"><a-tag :color="{MySQL:'blue',Redis:'green',TiDB:'purple'}[record.db_type]">{{ record.db_type }}</a-tag></template>
             <template v-if="column.key === 'backup_type'"><a-tag>{{ record.backup_type }}</a-tag></template>
+            <template v-if="column.key === 'method'"><a-tag :color="record.method==='physical'?'orange':'geekblue'">{{ methodLabel(record.method) }}</a-tag></template>
+            <template v-if="column.key === 'tool'"><a-tag v-if="record.tool" color="default">{{ record.tool }}</a-tag><span v-else>-</span></template>
             <template v-if="column.key === 'status'"><a-tag :color="record.status==='enabled'?'green':'default'">{{ record.status==='enabled'?'启用':'禁用' }}</a-tag></template>
             <template v-if="column.key === 'action'">
               <a-button type="link" size="small" @click="openConfigModal(record)">编辑</a-button>
@@ -72,6 +74,25 @@
           </a-table>
         </template>
       </a-tab-pane>
+
+      <!-- 备份记录（阶段 F4：新字段接入 + 恢复工单创建入口） -->
+      <a-tab-pane key="records" tab="备份记录" forceRender>
+        <a-table :dataSource="records" :columns="recordColumns" :loading="recLoading" :pagination="{ pageSize: 10 }" rowKey="id" size="small">
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'tool'"><a-tag v-if="record.tool" color="default">{{ record.tool }}</a-tag><span v-else>-</span></template>
+            <template v-if="column.key === 'size_bytes'">{{ formatSize(record.size_bytes) }}</template>
+            <template v-if="column.key === 'status'"><a-tag :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag></template>
+            <template v-if="column.key === 'file_name'">{{ record.file_name || '-' }}</template>
+            <template v-if="column.key === 'backup_path'"><span :title="record.backup_path">{{ record.backup_path || '-' }}</span></template>
+            <template v-if="column.key === 'action'">
+              <a-tooltip v-if="restoreEntryTip(record)" :title="restoreEntryTip(record)">
+                <a-button type="link" size="small" disabled>发起恢复</a-button>
+              </a-tooltip>
+              <a-button v-else type="link" size="small" @click="openRestoreModal(record)">发起恢复</a-button>
+            </template>
+          </template>
+        </a-table>
+      </a-tab-pane>
     </a-tabs>
 
     <!-- 配置编辑弹窗 -->
@@ -119,6 +140,33 @@
       <pre style="max-height:500px;overflow:auto;background:#1e1e1e;color:#d4d4d4;padding:12px;border-radius:4px">{{ outputText }}</pre>
     </a-modal>
 
+    <!-- 发起恢复工单弹窗（阶段 F4，plan.md 10.4 恢复安全：仅管理员、走工单审批流） -->
+    <a-modal v-model:open="restoreModalOpen" title="发起恢复工单" width="560px" :confirm-loading="restoreSubmitting" ok-text="下一步" @ok="handleRestoreConfirm" destroyOnClose>
+      <a-alert type="warning" show-icon message="恢复为整库覆盖操作，审批通过执行后将覆盖目标实例全部数据" style="margin-bottom:12px" />
+      <a-form layout="vertical">
+        <a-form-item label="备份记录">
+          <a-input :value="`#${restoreForm.backup_record_id}（mysqldump 逻辑备份）`" disabled />
+        </a-form-item>
+        <a-form-item label="工单标题" required>
+          <a-input v-model:value="restoreForm.title" placeholder="至少3个字符，例如：xxx 业务库恢复" :maxlength="196" />
+        </a-form-item>
+        <a-form-item label="目标实例" required help="恢复为目标实例整库覆盖，请确认实例选择无误">
+          <a-select
+            v-if="restoreInstanceOptions"
+            v-model:value="restoreForm.target_instance_id"
+            placeholder="选择目标 MySQL 实例"
+            show-search
+            :options="restoreInstanceOptions"
+            :filter-option="filterRestoreInstance"
+          />
+          <a-input v-else v-model:value="restoreForm.target_instance_id" placeholder="实例 UUID（insight_instances.instance_id）" />
+        </a-form-item>
+        <a-form-item label="备注">
+          <a-textarea v-model:value="restoreForm.remark" :rows="2" :maxlength="1024" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
+
     <!-- 任务详情抽屉 -->
     <a-drawer v-model:open="detailDrawerOpen" :title="detailTitle" width="640px" destroyOnClose>
       <template v-if="detailTask">
@@ -147,12 +195,16 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
 import { PlusOutlined, LeftOutlined } from '@ant-design/icons-vue'
+import { useUserStore } from '@/store/user'
+import { getInstancesApi } from '@/api/admin'
 import {
   GetBackupConfigsApi, CreateBackupConfigApi, UpdateBackupConfigApi, DeleteBackupConfigApi,
   GetBackupTasksApi, CreateBackupTaskApi, GetBackupRecordsApi,
   GetBackupTemplatesApi, DeleteBackupTaskApi, UpdateBackupTaskEnabledApi,
+  CreateRestoreOrderApi,
 } from '@/api/cluster'
 
 defineOptions({ name: 'ClusterBackupView' })
@@ -162,7 +214,8 @@ const activeTab = ref('configs')
 // ── 备份配置 ──
 const configColumns = [
   { title: '名称', dataIndex: 'name', width: 160 }, { title: '类型', key: 'db_type', width: 80 },
-  { title: '实例', dataIndex: 'instance_id', width: 160 }, { title: '备份方式', key: 'backup_type', width: 80 },
+  { title: '实例', dataIndex: 'instance_id', width: 160 }, { title: '备份类型', key: 'backup_type', width: 80 },
+  { title: '备份方式', key: 'method', width: 90 }, { title: '备份工具', key: 'tool', width: 100 },
   { title: '保留天数', dataIndex: 'retention_days', width: 70 }, { title: '存储路径', dataIndex: 'storage_path', ellipsis: true },
   { title: '状态', key: 'status', width: 60 }, { title: '操作', key: 'action', width: 200, fixed: 'right' },
 ]
@@ -328,5 +381,107 @@ const handleToggleEnabled = async (record, checked) => {
   } catch (e) { message.error(e.message || '操作失败') }
 }
 
-onMounted(() => { fetchConfigs(); fetchTemplates(); fetchTasks() })
+// ── 备份记录（阶段 F4：tool/backup_path/size_bytes 新字段 + 恢复入口） ──
+const records = ref([]); const recLoading = ref(false)
+const recordColumns = [
+  { title: 'ID', dataIndex: 'id', width: 60 }, { title: '任务ID', dataIndex: 'task_id', width: 70 },
+  { title: '备份工具', key: 'tool', width: 100 }, { title: '产物路径', key: 'backup_path', ellipsis: true },
+  { title: '产物大小', key: 'size_bytes', width: 100 }, { title: '文件名', key: 'file_name', width: 160, ellipsis: true },
+  { title: '状态', key: 'status', width: 80 }, { title: '开始时间', dataIndex: 'started_at', width: 150 },
+  { title: '完成时间', dataIndex: 'finished_at', width: 150 }, { title: '操作', key: 'action', width: 90, fixed: 'right' },
+]
+
+const fetchRecords = async () => {
+  recLoading.value = true
+  try { const r = await GetBackupRecordsApi(); records.value = r.data || [] }
+  catch { message.error('获取备份记录失败') }
+  finally { recLoading.value = false }
+}
+
+const formatSize = (bytes) => {
+  if (bytes === null || bytes === undefined || bytes <= 0) return '-'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let v = bytes; let i = 0
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++ }
+  return `${v.toFixed(i === 0 ? 0 : 2)} ${units[i]}`
+}
+
+const methodLabel = (m) => ({ physical: '物理', logical: '逻辑' }[m] || m || '-')
+
+// ── 恢复工单创建（plan.md 10.4：本期仅 mysqldump 逻辑备份恢复，仅管理员） ──
+const userStore = useUserStore()
+const router = useRouter()
+const isAdmin = computed(() => userStore.is_superuser === true)
+
+const restoreModalOpen = ref(false); const restoreSubmitting = ref(false)
+const restoreForm = reactive({ backup_record_id: null, title: '', target_instance_id: '', remark: '' })
+// null = 实例列表不可用（非管理员 403），降级为手动输入实例 UUID
+const restoreInstanceOptions = ref(null)
+
+const restoreEntryTip = (record) => {
+  if (!isAdmin.value) return '仅管理员可发起恢复工单'
+  if (record.status !== 'success' || record.tool !== 'mysqldump') return '本期仅支持逻辑备份恢复（mysqldump）'
+  return ''
+}
+
+// 实例下拉数据源：管理员实例列表 API（/api/v1/admin/instances，仅本期可恢复的 MySQL）
+const fetchRestoreInstances = async () => {
+  restoreInstanceOptions.value = null
+  if (!isAdmin.value) return
+  try {
+    const r = await getInstancesApi({ db_type: 'MySQL', is_page: false })
+    const list = r?.data || []
+    restoreInstanceOptions.value = list.map(i => ({
+      value: i.instance_id,
+      label: `${i.hostname}:${i.port}（${i.instance_id}）`,
+    }))
+  } catch { /* 403 等异常时保持 null，降级为手动输入实例 UUID */ }
+}
+const filterRestoreInstance = (input, option) => (option?.label || '').toLowerCase().includes(input.toLowerCase())
+
+const openRestoreModal = (record) => {
+  Object.assign(restoreForm, { backup_record_id: record.id, title: '', target_instance_id: '', remark: '' })
+  fetchRestoreInstances()
+  restoreModalOpen.value = true
+}
+
+const handleRestoreConfirm = async () => {
+  if (!restoreForm.title || restoreForm.title.trim().length < 3) { message.warning('请输入工单标题（至少3个字符）'); return }
+  if (!restoreForm.target_instance_id) { message.warning('请选择或输入目标实例'); return }
+  // 二次确认（plan.md 10.4：恢复为整库覆盖操作强提示）
+  Modal.confirm({
+    title: '高风险操作确认',
+    content: '恢复为整库覆盖操作，将覆盖目标实例数据！请确认目标实例选择无误。',
+    okText: '确认提交',
+    okType: 'danger',
+    cancelText: '取消',
+    onOk: submitRestoreOrder,
+  })
+}
+
+const submitRestoreOrder = async () => {
+  restoreSubmitting.value = true
+  try {
+    await CreateRestoreOrderApi({
+      backup_record_id: restoreForm.backup_record_id,
+      target_instance_id: restoreForm.target_instance_id,
+      title: restoreForm.title.trim(),
+      remark: restoreForm.remark,
+    })
+    restoreModalOpen.value = false
+    Modal.success({
+      title: '恢复工单已创建，请完成审批流程',
+      content: '审批通过并执行后，备份将整库覆盖恢复至目标实例。',
+      okText: '前往工单列表',
+      onOk: () => router.push('/orders'),
+    })
+  } catch (e) {
+    // 403 由 request 拦截器统一提示"无权限访问"，此处不重复处理；
+    // 业务失败（code != '0000'）reject 的是响应体
+    if (e?.data?.message) message.error(e.data.message)
+    else message.error(e?.message || '创建恢复工单失败')
+  } finally { restoreSubmitting.value = false }
+}
+
+onMounted(() => { fetchConfigs(); fetchTemplates(); fetchTasks(); fetchRecords() })
 </script>
