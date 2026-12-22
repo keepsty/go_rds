@@ -1,6 +1,9 @@
 package services
 
 import (
+	"fmt"
+
+	alarmServices "github.com/keepsty/go_rds/internal/alarm/services"
 	"github.com/keepsty/go_rds/internal/cluster/dao/mysql"
 	"github.com/keepsty/go_rds/internal/cluster/forms"
 	"github.com/keepsty/go_rds/internal/cluster/models"
@@ -168,5 +171,12 @@ func UpdateCluster(id int64, c *forms.UpdateClusterForm) error {
 }
 
 func DeleteCluster(id int64) error {
+	// 告警中心级联（plan/alarm_platform 3 号文档 4.5 / 基线 D012、D027 主路径）：
+	// 先在事务内删除该集群的告警绑定与实例规则，再删集群记录；
+	// 告警删除失败则中止集群删除（避免产生孤儿规则关系）。
+	// 若后续集群删除本身失败，兜底对账会按"规则存在但集群不存在"清理。
+	if err := alarmServices.DeleteAlarmDataByServiceGroup(uint64(id)); err != nil {
+		return fmt.Errorf("级联删除告警规则数据失败: %w", err)
+	}
 	return mysql.DeleteCluster(id)
 }

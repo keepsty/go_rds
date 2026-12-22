@@ -9,6 +9,7 @@ type ServiceGroup struct {
 	Environment  int8      `json:"environment" db:"environment"`
 	HAType       int8      `json:"ha_type" db:"ha_type"`
 	Middleware   int8      `json:"middleware" db:"middleware"`
+	DBType       string    `json:"db_type" db:"db_type"`
 	CreateTime   time.Time `json:"create_time" db:"create_time"`
 	DnsName      string    `json:"dns_name" db:"dns_name"`
 	Vip          string    `json:"vip" db:"vip"`
@@ -53,6 +54,7 @@ type ServiceGroupList struct {
 	Environment  int8      `json:"environment" db:"environment"`
 	HAType       int8      `json:"ha_type" db:"ha_type"`
 	Middleware   int8      `json:"middleware" db:"middleware"`
+	DBType       string    `json:"db_type" db:"db_type"`
 	CreateTime   time.Time `json:"create_time" db:"create_time"`
 	DnsName      string    `json:"dns_name" db:"dns_name"`
 	Vip          string    `json:"vip" db:"vip"`
@@ -75,6 +77,7 @@ type ServiceGroupDetail struct {
 	Environment        int8      `json:"environment" db:"environment"`
 	HAType             int8      `json:"ha_type" db:"ha_type"`
 	Middleware         int8      `json:"middleware" db:"middleware"`
+	DBType             string    `json:"db_type" db:"db_type"`
 	CreateTime         time.Time `json:"create_time" db:"create_time"`
 	SGName             string    `json:"sg_name" db:"sg_name"`
 	ProdName           string    `json:"prod_name" db:"prod_name"`
@@ -143,15 +146,15 @@ type ServiceGroupDBTableDetail struct {
 }
 
 type ServiceGroupProxyListDetail struct {
-	ID             int64                      `json:"id" db:"id"`
-	ServiceGroupId int64                      `json:"servicegroup_id" db:"servicegroup_id"`
-	AdminPort      int64                      `json:"admin_port" db:"admin_port"`
-	AppPort        int64                      `json:"app_port" db:"app_port"`
-	ProxyWeight    int64                      `json:"proxy_weight" db:"proxy_weight"`
-	Hostname       string                     `json:"hostname" db:"hostname"`
-	ProxyVersion   string                     `json:"proxy_version" db:"proxy_version"`
-	RuleInfo       string                     `json:"rule_info" db:"rule_info"`
-	ProxyMysqlServer []*ProxyHostInfoDetail   `json:"proxy_mysql_server" db:""`
+	ID               int64                  `json:"id" db:"id"`
+	ServiceGroupId   int64                  `json:"servicegroup_id" db:"servicegroup_id"`
+	AdminPort        int64                  `json:"admin_port" db:"admin_port"`
+	AppPort          int64                  `json:"app_port" db:"app_port"`
+	ProxyWeight      int64                  `json:"proxy_weight" db:"proxy_weight"`
+	Hostname         string                 `json:"hostname" db:"hostname"`
+	ProxyVersion     string                 `json:"proxy_version" db:"proxy_version"`
+	RuleInfo         string                 `json:"rule_info" db:"rule_info"`
+	ProxyMysqlServer []*ProxyHostInfoDetail `json:"proxy_mysql_server" db:""`
 }
 
 type ServiceGroupProxyDetail struct {

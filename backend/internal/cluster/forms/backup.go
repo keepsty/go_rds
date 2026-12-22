@@ -27,9 +27,9 @@ type UpdateBackupConfigForm struct {
 
 // CreateBackupTaskForm 创建备份任务
 type CreateBackupTaskForm struct {
-	ConfigID   int64  `json:"config_id" binding:"required"`
-	Name       string `json:"name" binding:"required,min=2,max=128"`
-	BackupType string `json:"backup_type" binding:"required,oneof=full incremental"`
+	ConfigID     int64                  `json:"config_id" binding:"required"`
+	Name         string                 `json:"name" binding:"required,min=2,max=128"`
+	BackupType   string                 `json:"backup_type" binding:"required,oneof=full incremental"`
 	ConfigParams map[string]interface{} `json:"config_params"`
 }
 
@@ -37,19 +37,20 @@ type CreateBackupTaskForm struct {
 type UpdateTaskStatusForm struct {
 	Status string `json:"status" binding:"required,oneof=running success failed"`
 }
+
 // 备份模板
 type CreateBackupTemplateForm struct {
-	Name         string `json:"name" binding:"required,min=2,max=128"`
-	DbType       string `json:"db_type" binding:"required,oneof=MySQL Redis TiDB"`
-	Description  string `json:"description"`
-	ConfigSchema string `json:"config_schema" binding:"required"`
+	Name          string `json:"name" binding:"required,min=2,max=128"`
+	DbType        string `json:"db_type" binding:"required,oneof=MySQL Redis TiDB"`
+	Description   string `json:"description"`
+	ConfigSchema  string `json:"config_schema" binding:"required"`
 	DefaultConfig string `json:"default_config"`
 }
 
 type UpdateBackupTemplateForm struct {
-	Name         string `json:"name" binding:"required,min=2,max=128"`
-	DbType       string `json:"db_type" binding:"required,oneof=MySQL Redis TiDB"`
-	Description  string `json:"description"`
-	ConfigSchema string `json:"config_schema" binding:"required"`
+	Name          string `json:"name" binding:"required,min=2,max=128"`
+	DbType        string `json:"db_type" binding:"required,oneof=MySQL Redis TiDB"`
+	Description   string `json:"description"`
+	ConfigSchema  string `json:"config_schema" binding:"required"`
 	DefaultConfig string `json:"default_config"`
 }

@@ -153,7 +153,6 @@ require (
 require (
 	github.com/go-redis/redis v6.15.9+incompatible
 	github.com/jmoiron/sqlx v1.3.3
-	github.com/pkg/sftp v1.13.6
 	gorm.io/driver/sqlite v1.4.3
 	gorm.io/plugin/dbresolver v1.6.2
 )

@@ -12,6 +12,7 @@ import (
 	inspectionAPI "github.com/keepsty/go_rds/internal/inspection/api"
 	inspectionReport "github.com/keepsty/go_rds/internal/inspection/report"
 
+	alarmServices "github.com/keepsty/go_rds/internal/alarm/services"
 	clusterServices "github.com/keepsty/go_rds/internal/cluster/services"
 
 	"github.com/robfig/cron/v3"
@@ -41,6 +42,9 @@ func InitializeCron() {
 		registerInspectionCron()
 		registerInspectionReportCron()
 		registerTablesSizeCron()
+		registerAlarmReconcileCron()
+		registerAlarmSilenceScheduler()
+		registerAlarmNotifyWorker()
 		global.App.Cron.Start()
 	}()
 }
@@ -140,4 +144,76 @@ func registerTablesSizeCron() {
 		return
 	}
 	global.App.Log.Info("tables_size cron registered:", spec)
+}
+
+// registerAlarmReconcileCron 注册告警中心对账 Worker 调度任务（plan/alarm_platform
+// 3 号文档 / 基线 D026、D027）。
+//
+// 职责：默认绑定补齐（新集群按 db_type+env 自动绑定启用模板）、实例规则
+// 幂等补齐、兜底删除保护（二次确认 + 30 分钟保护期）。显式删除集群走
+// cluster services.DeleteCluster 的事务级联，不经本任务。
+//
+// 开关语义：config.alarm.enabled=false（默认 false，需显式启用——对账会
+// 为新集群自动创建默认绑定，默认开启会改变现有部署行为）时整体关闭。
+// 单实例互斥：对账操作全部幂等，多实例并发重复执行无副作用，一期不引
+// 入额外分布式锁（与巡检 SetNX 模式不同：本任务只做数据库内一致性维护）。
+func registerAlarmReconcileCron() {
+	cfg := global.App.Config.Alarm
+	if !cfg.Enabled {
+		global.App.Log.Info("alarm reconcile disabled, skip cron registration")
+		return
+	}
+
+	spec := strings.TrimSpace(cfg.ReconcileCron)
+	if spec == "" {
+		spec = alarmServices.ReconcileDefaultCron
+	}
+
+	_, err := global.App.Cron.AddFunc(spec, func() {
+		global.App.Log.Info("Run AlarmReconcile At:", time.Now())
+		alarmServices.RunReconcile()
+	})
+	if err != nil {
+		global.App.Log.Error("register alarm reconcile cron failed:", err)
+		return
+	}
+	global.App.Log.Info("alarm reconcile cron registered:", spec)
+}
+
+// registerAlarmSilenceScheduler 注册静默状态派生任务（5 号文档 6.2）。
+// 每分钟翻转 PENDING→ACTIVE / ACTIVE→EXPIRED；status 仅展示与统计用途，
+// 静默命中判断只看时间窗口与解除状态（4.1），本任务延迟不影响正确性。
+// 开关跟随 config.alarm.enabled。
+func registerAlarmSilenceScheduler() {
+	cfg := global.App.Config.Alarm
+	if !cfg.Enabled {
+		return
+	}
+	_, err := global.App.Cron.AddFunc("* * * * *", func() {
+		alarmServices.RunSilenceScheduler()
+	})
+	if err != nil {
+		global.App.Log.Error("register alarm silence scheduler failed:", err)
+		return
+	}
+	global.App.Log.Info("alarm silence scheduler registered: * * * * *")
+}
+
+// registerAlarmNotifyWorker 注册告警通知 Worker（4 号文档 §7）。
+// 每分钟扫描待发送任务：静默判断 → 冷却判断 → 发送 → 状态更新/退避重试。
+// 多实例并发由任务领取条件更新（PENDING/FAILED→SENDING）互斥。
+// 开关跟随 config.alarm.enabled。
+func registerAlarmNotifyWorker() {
+	cfg := global.App.Config.Alarm
+	if !cfg.Enabled {
+		return
+	}
+	_, err := global.App.Cron.AddFunc("* * * * *", func() {
+		alarmServices.RunNotifyWorker()
+	})
+	if err != nil {
+		global.App.Log.Error("register alarm notify worker failed:", err)
+		return
+	}
+	global.App.Log.Info("alarm notify worker registered: * * * * *")
 }

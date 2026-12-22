@@ -15,6 +15,8 @@ import (
 	"github.com/keepsty/go_rds/web"
 
 	clusterRouter "github.com/keepsty/go_rds/internal/cluster/routers"
+	alarmRouter "github.com/keepsty/go_rds/internal/alarm/routers"
+	alarmInternalAPI "github.com/keepsty/go_rds/internal/alarm/api"
 	commonRouter "github.com/keepsty/go_rds/internal/common/routers"
 	dasRouter "github.com/keepsty/go_rds/internal/das/routers"
 	inspectRouter "github.com/keepsty/go_rds/internal/inspect/routers"
@@ -105,6 +107,8 @@ func RunServer() {
 		clusterRouter.Routers,
 		slowqueryRouter.Routers,
 		inspectionRouter.Routers,
+		alarmRouter.Routers,
+		alarmInternalAPI.Routers,
 	)
 
 	// Initialize router

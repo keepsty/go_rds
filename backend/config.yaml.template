@@ -55,3 +55,14 @@ ghost:
             "--concurrent-rowcount=false",
             "--chunk-size=800",
         ]
+
+# 告警中心（plan/alarm_platform 告警中心设计）
+# enabled=false 默认关闭：启用后对账 Worker 会按 (db_type, env) 为无绑定集群
+# 自动创建默认规则绑定（D026），请确认后再开启。
+alarm:
+    enabled: false
+    # Rule Sync 内部 API / Alertmanager Webhook 认证令牌（与 rule-sync CLI
+    # 配置的 gords.token 一致；Alertmanager 侧配置为 Bearer token）
+    sync_token: ""
+    # 对账 Worker 调度表达式（五段）；空取默认 "*/10 * * * *"
+    reconcile_cron: ""

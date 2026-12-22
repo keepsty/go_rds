@@ -70,3 +70,4 @@ media/
 .reasonix
 # Local config (contains credentials)
 backend/config.local.yaml
+docker-credentials.md

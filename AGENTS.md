@@ -70,6 +70,7 @@ npm run format    # Prettier 格式化
 - **inspect** — SQL 审核引擎：68 项审核规则，支持全局/实例级参数配置，使用 TiDB parser 做 AST 语法分析
 - **das** — 数据查询：库表级访问控制、SQL 操作白名单、查询执行、收藏、Kill 任务
 - **orders** — DDL/DML/数据导出工单：会签/或签审批流、工单任务、执行、回滚、消息通知
+- **alarm** — 告警中心（plan/alarm_platform 设计文档）：规则模板/服务绑定/实例规则、alarm-key/接收组/路由、Rule Sync 内部 API（`internal/alarm/api`，X-Sync-Token 认证）与独立 CLI（`cmd/rule-sync`）、Alertmanager Webhook、事件生命周期（is_active 活动唯一约束）、通知 Worker（复用 pkg/notifier）、静默（MySQL 直查）、对账 Worker（默认绑定/级联删除/兜底保护）。开关 `config.alarm.enabled`（默认 false）
 
 ### 前端 (`www/`)
 

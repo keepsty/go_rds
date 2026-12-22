@@ -4,7 +4,7 @@
 -- 引擎说明：ReplacingMergeTree（以 (_time, digest) 为去重键，重复采集时
 -- 按键去重）——检索层明细/聚合统一带 FINAL，普通 MergeTree 不支持 FINAL
 -- （CH code 181），DV2a 验证结论。
-CREATE TABLE IF NOT EXISTS gorods_slowquery.tidb_slow_query
+CREATE TABLE IF NOT EXISTS db_slow_logs.tidb_slow_query
 (
     `_time` DateTime,
     `_date` Date default toDate(`_time`),
@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS gorods_slowquery.tidb_slow_query
 
     -- 平台实例 ID（go_rds insight_instances.id）：由 slowlog-shim 单行化时
     -- 以 instance_id= 键注入，clicktail regex parser 命名捕获组同名写入。
-    -- 旧库存量升级：ALTER TABLE gorods_slowquery.tidb_slow_query ADD COLUMN instance_id UInt32 AFTER `_ms`;
+    -- 旧库存量升级：ALTER TABLE db_slow_logs.tidb_slow_query ADD COLUMN instance_id UInt32 AFTER `_ms`;
     instance_id UInt32,
 
     query_time Float32,

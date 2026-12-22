@@ -9,6 +9,7 @@ import (
 
 	"github.com/keepsty/go_rds/internal/global"
 
+	alarmModels "github.com/keepsty/go_rds/internal/alarm/models"
 	commonModels "github.com/keepsty/go_rds/internal/common/models"
 	dasModels "github.com/keepsty/go_rds/internal/das/models"
 	inspectModels "github.com/keepsty/go_rds/internal/inspect/models"
@@ -133,6 +134,23 @@ func initializeTables(db *gorm.DB) {
 		&inspectionAlert.InspectionAlert{},
 		&inspectionProm.PushState{},
 		&inspectionReport.InspectionReport{},
+		// alarm（告警中心规则管理 6 张核心表，plan/alarm_platform 2 号文档）
+		&alarmModels.AlarmRuleTemplate{},
+		&alarmModels.AlarmServiceTemplate{},
+		&alarmModels.AlarmInstanceRule{},
+		&alarmModels.AlarmKeyConfig{},
+		&alarmModels.AlarmReceiver{},
+		&alarmModels.AlarmKeyRoute{},
+		&alarmModels.AlarmDeletePending{},
+		// 规则同步状态与批次日志（3 号文档 §8，D024 target 级单行）
+		&alarmModels.AlarmRuleSyncState{},
+		&alarmModels.AlarmRuleSyncLog{},
+		// 静默与人工处理（5 号文档）
+		&alarmModels.AlarmSilence{},
+		&alarmModels.AlarmEventProcessLog{},
+		// 告警事件与通知（4 号文档）
+		&alarmModels.AlarmEvent{},
+		&alarmModels.AlarmNotifyLog{},
 	)
 	if err != nil {
 		global.App.Log.Fatal("migrate table failed", err.Error())

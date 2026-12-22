@@ -206,6 +206,19 @@ type Inspection struct {
 	Report InspectionReportConfig `mapstructure:"report" json:"report" yaml:"report"`
 }
 
+// Alarm 告警中心配置（plan/alarm_platform 告警中心）。
+//
+// Enabled 默认 false：对账会自动按 (db_type, env) 为新集群创建默认规则
+// 绑定（D026），默认开启会改变现有部署行为，需显式启用。
+// 注意 ReconcileCron 与 Sync 部分属阶段 3/4，启用告警中心时一并配置。
+type Alarm struct {
+	Enabled bool `mapstructure:"enabled" json:"enabled" yaml:"enabled"`
+	// SyncToken Rule Sync 内部 API 认证令牌（CLI 与 GoRDS 共享，空则拒绝全部同步请求）。
+	SyncToken string `mapstructure:"sync_token" json:"sync_token" yaml:"sync_token"`
+	// ReconcileCron 对账 Worker 调度表达式（五段）；空取默认每 10 分钟。
+	ReconcileCron string `mapstructure:"reconcile_cron" json:"reconcile_cron" yaml:"reconcile_cron"`
+}
+
 // Kafka 配置
 type Kafka struct {
 	Brokers []string `mapstructure:"brokers" json:"brokers" yaml:"brokers"`
@@ -251,6 +264,7 @@ type Configuration struct {
 	Kafka        Kafka        `mapstructure:"kafka" json:"kafka" yaml:"kafka"`
 	SlowQuery    SlowQuery    `mapstructure:"slowquery" json:"slowquery" yaml:"slowquery"`
 	Inspection   Inspection   `mapstructure:"inspection" json:"inspection" yaml:"inspection"`
+	Alarm        Alarm        `mapstructure:"alarm" json:"alarm" yaml:"alarm"`
 	Monitor      Monitor      `mapstructure:"monitor" json:"monitor" yaml:"monitor"`
 	TablesSize   TablesSize   `mapstructure:"tables_size" json:"tables_size" yaml:"tables_size"`
 }

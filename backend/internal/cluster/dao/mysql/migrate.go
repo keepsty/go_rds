@@ -29,6 +29,7 @@ func AutoMigrate() error {
 				environment TINYINT NOT NULL DEFAULT 0 COMMENT '环境 0:prod 1:rc 2:k8s 3:press',
 				ha_type TINYINT NOT NULL DEFAULT 0 COMMENT 'HA类型 0:mha 1:orc 2:mgr',
 				middleware TINYINT NOT NULL DEFAULT 0 COMMENT '中间件 0:proxysql 1:zebra 2:mgw',
+				db_type VARCHAR(32) NOT NULL DEFAULT 'mysql' COMMENT '数据库类型 mysql/tidb/doris/clickhouse 等（告警中心 D025）',
 				dns_name VARCHAR(128) NOT NULL DEFAULT '' COMMENT 'DNS名称',
 				vip VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'VIP地址',
 				cluster_description VARCHAR(512) NOT NULL DEFAULT '' COMMENT '集群描述',
@@ -171,24 +172,6 @@ func AutoMigrate() error {
 			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='DMS查询记录表'`,
 		},
 		{
-			name: "salt_deployment",
-			sql: `CREATE TABLE IF NOT EXISTS salt_deployment (
-				id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '部署ID',
-				env VARCHAR(32) NOT NULL DEFAULT '' COMMENT '部署环境',
-				servicegroup_id BIGINT NOT NULL DEFAULT 0 COMMENT '集群ID',
-				deploy_type VARCHAR(32) NOT NULL DEFAULT '' COMMENT '部署类型 mysql/proxysql/mgr',
-				mysql_version VARCHAR(16) NOT NULL DEFAULT '' COMMENT 'MySQL版本',
-				config_json TEXT COMMENT '部署配置JSON',
-				status VARCHAR(16) NOT NULL DEFAULT 'pending' COMMENT '状态 pending/running/success/failed',
-				result TEXT COMMENT '部署结果',
-				created_by VARCHAR(64) NOT NULL DEFAULT '' COMMENT '创建人',
-				create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-				update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-				INDEX idx_env (env),
-				INDEX idx_sg_id (servicegroup_id)
-			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='SaltStack部署记录表'`,
-		},
-		{
 			name: "database_backup_config",
 			sql: `CREATE TABLE IF NOT EXISTS database_backup_config (
 				id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -215,6 +198,7 @@ func AutoMigrate() error {
 				backup_type VARCHAR(32) NOT NULL DEFAULT 'full',
 				instance_id VARCHAR(128) NOT NULL,
 				status VARCHAR(32) NOT NULL DEFAULT 'pending',
+				enabled TINYINT NOT NULL DEFAULT 1 COMMENT '1:启用 0:停用',
 				started_at DATETIME,
 				finished_at DATETIME,
 				created_by VARCHAR(64) NOT NULL,
@@ -249,13 +233,45 @@ func AutoMigrate() error {
 				update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 			) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 		},
+		{
+			name: "database_backup_task_alter_enabled",
+			sql:  `ALTER TABLE database_backup_task ADD COLUMN enabled TINYINT NOT NULL DEFAULT 1 COMMENT '1:启用 0:停用' AFTER status`,
+		},
 	}
 
 	for _, t := range tables {
 		if _, err := db.Exec(t.sql); err != nil {
+			if t.name == "database_backup_task_alter_enabled" {
+				continue
+			}
 			return fmt.Errorf("自动建表失败 [%s]: %w", t.name, err)
 		}
 	}
 
+	// 存量库升级：幂等补列（新装库已由上方 DDL 包含，检查后跳过）
+	// db_type：数据库类型（基线 D025，告警中心 service_type 来源），
+	// 存量集群全部归入 mysql
+	if err := ensureColumn("database_servicegroup", "db_type",
+		"ALTER TABLE database_servicegroup ADD COLUMN db_type VARCHAR(32) NOT NULL DEFAULT 'mysql' COMMENT '数据库类型 mysql/tidb/doris/clickhouse 等（告警中心 D025）' AFTER middleware"); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// ensureColumn 幂等补列：information_schema 检查列不存在时才执行 ALTER
+func ensureColumn(table, column, ddl string) error {
+	var cnt int
+	query := `select count(1) from information_schema.columns
+		where table_schema = database() and table_name = ? and column_name = ?`
+	if err := db.Get(&cnt, query, table, column); err != nil {
+		return fmt.Errorf("检查列失败 [%s.%s]: %w", table, column, err)
+	}
+	if cnt > 0 {
+		return nil
+	}
+	if _, err := db.Exec(ddl); err != nil {
+		return fmt.Errorf("补列失败 [%s.%s]: %w", table, column, err)
+	}
 	return nil
 }

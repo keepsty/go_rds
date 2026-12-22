@@ -20,6 +20,7 @@ func GetClusters(pl *forms.ParamClusterList) (data []*models.ServiceGroupList, e
 		IFNULL(environment,0) as environment,
 		IFNULL(ha_type,0) as ha_type,
 		IFNULL(middleware,0) as middleware,
+		IFNULL(sg.db_type,'mysql') as db_type,
 		IFNULL(dns_name,'') as dns_name,
 		IFNULL(vip,'') as vip,
 		IFNULL(peak_time,'') as peak_time,
@@ -41,6 +42,7 @@ func GetClusterByID(id int64) (data []*models.ServiceGroupDetail, err error) {
 		IFNULL(environment,0) as environment,
 		IFNULL(ha_type,0) as ha_type,
 		IFNULL(middleware,0) as middleware,
+		IFNULL(sg.db_type,'mysql') as db_type,
 		IFNULL(dns_name,'') as dns_name,
 		IFNULL(vip,'') as vip,
 		IFNULL(cluster_description,'') as cluster_description,
@@ -233,10 +235,14 @@ func GetClusterProxyHostInfoBySGID(id int64) (data []*models.ProxyHostInfoDetail
 }
 
 func CreateCluster(c *forms.CreateClusterForm) (int64, error) {
+	dbType := c.DBType
+	if dbType == "" {
+		dbType = "mysql"
+	}
 	result, err := db.Exec(
-		`INSERT INTO database_servicegroup (prod_id, name, dba_user, rd_owner, service_level, environment, ha_type, middleware, dns_name, vip, cluster_description, peak_time)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ProdID, c.Name, c.DBAUser, c.RDOwner, c.ServiceLevel, c.Environment, c.HAType, c.Middleware,
+		`INSERT INTO database_servicegroup (prod_id, name, dba_user, rd_owner, service_level, environment, ha_type, middleware, db_type, dns_name, vip, cluster_description, peak_time)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ProdID, c.Name, c.DBAUser, c.RDOwner, c.ServiceLevel, c.Environment, c.HAType, c.Middleware, dbType,
 		c.DnsName, c.Vip, c.ClusterDescription, c.PeakTime,
 	)
 	if err != nil {
@@ -250,9 +256,13 @@ func CreateCluster(c *forms.CreateClusterForm) (int64, error) {
 }
 
 func UpdateCluster(id int64, c *forms.UpdateClusterForm) error {
+	dbType := c.DBType
+	if dbType == "" {
+		dbType = "mysql"
+	}
 	_, err := db.Exec(
-		`UPDATE database_servicegroup SET prod_id=?, name=?, dba_user=?, rd_owner=?, service_level=?, environment=?, ha_type=?, middleware=?, dns_name=?, vip=?, cluster_description=?, peak_time=? WHERE id=?`,
-		c.ProdID, c.Name, c.DBAUser, c.RDOwner, c.ServiceLevel, c.Environment, c.HAType, c.Middleware,
+		`UPDATE database_servicegroup SET prod_id=?, name=?, dba_user=?, rd_owner=?, service_level=?, environment=?, ha_type=?, middleware=?, db_type=?, dns_name=?, vip=?, cluster_description=?, peak_time=? WHERE id=?`,
+		c.ProdID, c.Name, c.DBAUser, c.RDOwner, c.ServiceLevel, c.Environment, c.HAType, c.Middleware, dbType,
 		c.DnsName, c.Vip, c.ClusterDescription, c.PeakTime, id,
 	)
 	return err

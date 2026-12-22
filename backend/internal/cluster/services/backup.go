@@ -5,18 +5,18 @@ import (
 	"strings"
 	"time"
 
-	"github.com/keepsty/go_rds/internal/cluster/kafka"
 	"github.com/keepsty/go_rds/internal/cluster/dao/mysql"
+	"github.com/keepsty/go_rds/internal/cluster/kafka"
 	"github.com/keepsty/go_rds/internal/cluster/models"
 	"github.com/keepsty/go_rds/internal/global"
 )
 
 // 备份任务状态机：合法的状态转换
 var taskStatusTransitions = map[string][]string{
-	"pending":  {"running", "failed"},
-	"running":  {"success", "failed"},
-	"success":  {},
-	"failed":   {},
+	"pending": {"running", "failed"},
+	"running": {"success", "failed"},
+	"success": {},
+	"failed":  {},
 }
 
 func validTaskStatusTransition(oldStatus, newStatus string) bool {
@@ -113,8 +113,20 @@ func UpdateBackupTaskStatus(id int64, status string) error {
 	return mysql.UpdateBackupTaskStatus(id, status)
 }
 
+func DeleteBackupTask(id int64) error {
+	return mysql.DeleteBackupTask(id)
+}
+
+func UpdateBackupTaskEnabled(id int64, enabled int) error {
+	return mysql.UpdateBackupTaskEnabled(id, enabled)
+}
+
 func GetBackupRecords(taskID int64) ([]models.BackupRecord, error) {
 	return mysql.GetBackupRecords(taskID)
+}
+
+func DeleteBackupRecord(id int64) error {
+	return mysql.DeleteBackupRecord(id)
 }
 
 func GetBackupTemplates(dbType string) ([]models.BackupTemplate, error) {
